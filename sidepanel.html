@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'">
+  <title>Web Gallery to PDF</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --accent: #68ebc7;
+      --bg: #101519;
+      --panel: #161d22;
+      --line: #29343b;
+      --light: #edf2f4;
+      --muted: #a5b4bf;
+      --red: #ffafa6;
+      --pad: clamp(12px, 4vw, 24px);
+      font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+      color: var(--light);
+      background: var(--bg);
+      font-variant-numeric: tabular-nums;
+    }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #44535c transparent; }
+    [hidden] { display: none !important; }
+    body, h1, h2, h3, p, ol { margin: 0; }
+    body, main, #work, #picker, #activity { display: flex; flex-direction: column; }
+    body { height: 100vh; height: 100dvh; font: inherit; }
+    header, nav, .row, .between, button, .entry, .entry label, #log li {
+      display: flex; align-items: center; gap: 8px;
+    }
+    header, footer { flex: none; padding: 14px var(--pad); background: var(--panel); }
+    h1 { font-size: 16px; font-weight: 700; line-height: 1.1; letter-spacing: -.5px; }
+    h1 span { color: var(--accent); font-weight: 600; white-space: nowrap; }
+    h2 { font-size: 18px; letter-spacing: -.3px; line-height: 1.3; margin-top: 5px; }
+    h2, p, #log li { overflow-wrap: anywhere; }
+    #pageTitle, #jobTitle { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    h3, .caption { font-size: 11px; font-weight: 650; color: var(--accent); text-transform: uppercase; letter-spacing: 1px; }
+    h3 { color: var(--muted); margin: 16px 0 7px; }
+    p, #stats { color: var(--muted); font-size: 12px; }
+    button, input, select, textarea { font: inherit; color: inherit; min-width: 0; }
+    button, input:not([type="checkbox"]), select, textarea {
+      border: 1px solid #36454e; border-radius: 8px; padding: 7px 9px; background: #12181d;
+    }
+    button { justify-content: center; background: #202a31; font-size: 12px; font-weight: 600; white-space: nowrap; }
+    button, select, input[type="checkbox"], .entry label, #saveOptions { cursor: pointer; }
+    button:hover:enabled, select:hover, textarea:hover, input:not([type="checkbox"]):hover { border-color: #729098; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    :disabled { opacity: .46; cursor: default; }
+    input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; }
+    input::placeholder, textarea::placeholder { color: #97a6b1; }
+    textarea { resize: vertical; min-height: 49px; max-height: 165px; }
+    svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7;
+      stroke-linecap: round; stroke-linejoin: round; flex: none; }
+    #rescan { margin-left: auto; padding: 6px 9px; gap: 6px; background: transparent; }
+    nav { background: var(--panel); padding: 0 var(--pad); border-bottom: 1px solid var(--line); gap: 6px; }
+    nav button {
+      flex: 1; border: 0; background: transparent; padding: 8px 0 10px; border-radius: 0;
+      color: var(--muted); gap: 4px; font-size: 13px;
+    }
+    nav button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent); color: var(--accent); }
+    nav button:enabled:hover, .link:hover:enabled { color: var(--accent); }
+    .link { font-size: 12px; background: none; border: 0; padding: 4px 2px; color: #c3d1d9; }
+    .between { justify-content: space-between; }
+    main { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--pad); }
+    #work, #activity { flex: 1; padding: 16px 0 12px; }
+    #host, .filename, .label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #sizeNote { margin-top: 5px; }
+    #empty {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; padding: 25px 0; gap: 6px;
+    }
+    #empty svg { width: 61px; height: 61px; background: #16312e; border-radius: 18px; padding: 10px; color: var(--accent); }
+    #empty p { font-size: 13px; max-width: 32ch; }
+    .row input[type="text"], textarea { flex: 1; }
+    #queueTools .row { align-items: stretch; }
+    #queueTools .row + .row { margin-top: 9px; }
+    #message { padding-top: 8px; }
+    #message[data-error="true"], #phase[data-state="failed"] { color: var(--red); }
+    #picker { flex: 1; }
+    #selection { margin: 13px 0 6px; }
+    #selected { margin-right: auto; }
+    .tools { gap: 6px; margin-bottom: 10px; }
+    .tools button { padding-inline: 8px; gap: 4px; }
+    #reverse[aria-pressed="true"] { border-color: #419e8a; background: #1d3935; color: var(--accent); }
+    #reverse[aria-pressed="true"] svg { transform: rotate(180deg); }
+    .scroll {
+      min-height: 118px; flex: 1 0 0; overflow: auto; padding: 0; border: 1px solid var(--line);
+      border-radius: 11px; background: var(--panel);
+    }
+    .entry + .entry, #log li + li { border-top: 1px solid var(--line); }
+    .entry { padding: 0 10px; }
+    .entry:hover { background: #1b262c; }
+    .entry label { flex: 1; min-width: 0; padding: 10px 0; min-height: 44px; }
+    .entry:has(input:not(:checked)) .label { color: var(--muted); }
+    .index, .size { color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
+    .index { font-family: ui-monospace, Consolas, monospace; }
+    .details { min-width: 0; flex: 1; }
+    .filename { color: var(--muted); font-size: 11px; }
+    .remove { border: 0; font-size: 18px; padding: 2px 4px; background: transparent; color: var(--muted); }
+    .remove:hover { color: var(--red); }
+    #progress { margin-top: 15px; padding: 13px; border-radius: 10px; background: #1b252b; }
+    #progress .between { font-size: 12px; }
+    #progress b { font-weight: 600; }
+    progress {
+      display: block; width: 100%; height: 6px; appearance: none; border: none;
+      border-radius: 6px; overflow: hidden; margin: 7px 0 12px;
+    }
+    progress::-webkit-progress-bar { background: #34434b; }
+    progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
+    #imagesDone::-webkit-progress-value { background: #a7b8ff; }
+    #phase[data-state="saved"] { color: var(--accent); }
+    #log li { padding: 11px; align-items: baseline; }
+    #log p { margin-top: 4px; }
+    #log .badge, #errors {
+      border-radius: 5px; font-size: 11px; font-weight: 650; padding: 3px 7px;
+      background: #353351; color: #cec9ff;
+    }
+    #log [data-state="saved"] .badge { background: #193d35; color: var(--accent); }
+    #log [data-state="failed"] .badge, #errors { color: var(--red); background: #492e31; }
+    #log [data-state="failed"] p { color: #f1b5ad; }
+    footer, #settings { display: grid; gap: 10px; }
+    footer { border-top: 1px solid var(--line); }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .grid label, #saveOptions, #measuring { font-size: 12px; color: #c0cfd9; font-weight: 500; }
+    .grid input, .grid select { display: block; width: 100%; margin-top: 4px; height: 35px; font-size: 13px; color: var(--light); }
+    footer button { width: 100%; min-height: 39px; font-size: 13px; }
+    .primary { background: var(--accent); border-color: transparent; font-weight: 700; color: #0b241f; }
+    .primary:hover:enabled { background: #8af5d7; border-color: transparent; }
+    .primary:active:enabled { background: #41d8b1; }
+    #cancel { border-color: #804449; background: #452a2c; color: #ffbbb5; }
+    #tip { text-align: center; }
+    @media (max-width: 360px) {
+      h1 span { display: block; font-size: 13px; margin-top: 2px; }
+      .tools button { font-size: 11px; padding-inline: 6px; }
+      .grid label { font-size: 11px; }
+      .grid select { padding-inline: 5px; }
+      nav button { font-size: 12px; }
+    }
+    @media (max-width: 310px) {
+      #reverse svg, #rescan svg { display: none; }
+      .tools { flex-wrap: wrap; }
+      #range { min-width: 68px; }
+      #queueTools .row { flex-wrap: wrap; }
+      #queueTools input { min-width: 112px; }
+    }
+    @media (max-height: 695px) {
+      header, footer { padding-block: 8px; }
+      #work, #activity { padding-block: 9px; }
+      #selection { margin: 6px 0 4px; }
+      #queueTools .row + .row { margin-top: 6px; }
+      .entry label { padding-block: 7px; }
+      .tools { margin-bottom: 7px; }
+      #tip { display: none; }
+      .grid input, .grid select { height: 31px; padding-block: 4px; }
+      #settings, footer { gap: 7px; }
+    }
+    @media (max-height: 375px) {
+      body { height: auto; min-height: 100dvh; }
+      .scroll { max-height: 180px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="icons/icon48.png" width="30" height="30" alt="">
+    <h1>Web Gallery <span>to PDF</span></h1>
+    <button id="rescan" title="Rescan the active webpage">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14 1l1 2M4 13l1 2a8 8 0 0 0 14 1"/></svg>
+      Rescan Page
+    </button>
+  </header>
+  <nav aria-label="Workspace">
+    <button id="galleryTab" aria-pressed="true">Gallery</button>
+    <button id="batchTab" aria-pressed="false">Batch Queue</button>
+    <button id="activityTab" aria-pressed="false" hidden>Activity <span id="errors" hidden></span></button>
+  </nav>
+  <main>
+    <section id="work">
+      <div id="pageInfo" hidden>
+        <div class="between">
+          <span id="host" class="caption"></span>
+          <button id="check" class="link" title="Fetch images with estimated or unknown sizes to measure them before export" hidden>Check sizes</button>
+        </div>
+        <h2 id="pageTitle" dir="auto"></h2>
+        <p id="sizeNote" hidden>Estimated and unknown sizes are checked on export.</p>
+      </div>
+
+      <section id="queueTools" aria-label="Add pages" hidden>
+        <div class="row">
+          <textarea id="urls" rows="2" placeholder="Paste page URLs, one per line" aria-label="Page URLs, one per line" spellcheck="false"></textarea>
+          <button id="addUrls">Add URLs</button>
+        </div>
+        <div class="row">
+          <input id="contains" type="text" aria-label="Only include links containing this text" placeholder="URL contains (optional)" spellcheck="false">
+          <button id="scanLinks">Scan Links from Page</button>
+        </div>
+      </section>
+      <p id="message" role="status" hidden></p>
+      <div id="empty">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <rect x="10" y="13" width="30" height="25" rx="4"/>
+          <path d="M11 31l9-9 8 8 4-4 7 7M5 28V12a5 5 0 0 1 5-5h20"/>
+          <circle cx="32" cy="20" r="2.5"/>
+        </svg>
+        <h2 id="emptyTitle">Scanning your page…</h2>
+        <p id="emptyHint"></p>
+      </div>
+      <section id="picker" aria-label="Selection" hidden>
+        <div class="between" id="selection">
+          <strong id="selected" aria-live="polite"></strong>
+          <button id="selectAll" class="link">Select All</button>
+          <button id="clear" class="link">Clear</button>
+        </div>
+        <div class="row tools">
+          <input id="range" type="text" placeholder="1-10, 15" aria-label="Range of list positions" autocomplete="off" spellcheck="false">
+          <button id="applyRange">Range Filter</button>
+          <button id="reverse" aria-pressed="false" title="Reverse display and export order">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V4L3 8m4-4 4 4m6-4v16l-4-4m4 4 4-4"/></svg>
+            Reverse Order
+          </button>
+        </div>
+        <div class="scroll" id="list" role="group" aria-label="Select items to export"></div>
+      </section>
+    </section>
+
+    <section id="activity" hidden>
+      <div class="between"><span class="caption" id="jobType"></span><span id="stats"></span></div>
+      <h2 id="jobTitle" dir="auto"></h2>
+      <div id="progress">
+        <div id="overallGroup">
+          <div class="between"><label for="overall">Overall queue</label><b id="overallLabel"></b></div>
+          <progress id="overall" max="1" value="0"></progress>
+        </div>
+        <div class="between"><label for="imagesDone">Current page</label><b id="imagesLabel"></b></div>
+        <progress id="imagesDone" max="1" value="0"></progress>
+        <p id="phase" role="status"></p>
+      </div>
+      <h3>Export log</h3>
+      <ol id="log" class="scroll" aria-label="Export log" aria-live="polite"></ol>
+    </section>
+  </main>
+  <footer>
+    <div id="settings" hidden>
+      <div id="outputOptions" class="grid" hidden>
+        <label>Collection Name<input type="text" id="collection" value="Collection" maxlength="100" autocomplete="off"></label>
+        <label>Delay between pages
+          <select id="delay">
+            <option value="1">1 second</option>
+            <option value="2" selected>2 seconds</option>
+            <option value="4">4 seconds</option>
+          </select>
+        </label>
+      </div>
+      <div class="grid">
+        <label>Minimum Width (px)<input id="minimum" type="number" min="0" max="65535" step="1" value="300"></label>
+        <label>JPEG Quality
+          <select id="quality">
+            <option value="0.92" selected>High (92%)</option>
+            <option value="0.80">Medium (80%)</option>
+            <option value="0.65">Compact (65%)</option>
+          </select>
+        </label>
+      </div>
+      <label class="row" id="saveOptions"><input type="checkbox" id="saveAs" checked>Ask where to save</label>
+      <button id="export" class="primary">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        <span id="exportText">Export Gallery to PDF</span>
+      </button>
+    </div>
+    <div id="measuring" hidden>
+      <label for="measured" id="measureLabel">Checking sizes…</label>
+      <progress id="measured" max="1" value="0"></progress>
+    </div>
+    <button id="cancel" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>
+      <span id="stopText">Cancel</span>
+    </button>
+    <button id="retry" class="primary" hidden>Retry Failed</button>
+    <button id="back" hidden>Back to Gallery</button>
+    <p id="tip">Keep this panel open while exporting.</p>
+  </footer>
+  <script src="pdf-builder.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
