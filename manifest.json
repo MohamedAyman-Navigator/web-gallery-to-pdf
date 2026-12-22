@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Web Gallery to PDF",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Choose images from a webpage or queue several gallery URLs. Save full-bleed PDFs from the browser side panel.",
   "permissions": [
     "activeTab",
     "scripting",
     "downloads",
-    "sidePanel"
+    "sidePanel",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "<all_urls>"

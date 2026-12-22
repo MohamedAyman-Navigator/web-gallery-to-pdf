@@ -4,7 +4,7 @@
  * Runs unchanged in the tab's MAIN world or against an inert copy of a queued
  * page. Keep all DOM helpers local so injection needs no page-side libraries.
  */
-function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true) {
+function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, renderedBatch = false) {
   const live = html === null;
   if (live && location.href !== pageUrl) return null;
   const doc = live ? document : new DOMParser().parseFromString(html, "text/html");
@@ -16,14 +16,14 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true) {
     }
   }
 
-  function resolve(value, image = false) {
+  function resolve(value, image = false, relativeTo = base) {
     const raw = value?.trim();
-    if (!raw || raw.startsWith("#")) return "";
+    if (!raw || (raw.startsWith("#") && !/^#!?\//.test(raw))) return "";
     if (image && /^data:image\/(?:png|jpe?g|webp|avif|gif|bmp)[;,]/i.test(raw)) return raw;
     try {
-      const url = new URL(raw, base);
+      const url = new URL(raw, relativeTo);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "";
-      url.hash = "";
+      if (image || !/^#!?\//.test(url.hash)) url.hash = "";
       return url.href;
     } catch {
       return "";
@@ -40,11 +40,165 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true) {
     const current = resolve(pageUrl);
     for (const anchor of doc.querySelectorAll("a[href]")) {
       const url = resolve(anchor.getAttribute("href"));
-      if (!url || url === current || found.has(url) || !url.toLowerCase().includes(needle)) continue;
-      const label = clean(anchor.innerText || anchor.textContent) || clean(anchor.title);
-      found.set(url, { url, label });
+      if (!url || url === current || !url.toLowerCase().includes(needle)) continue;
+      let text = anchor.innerText || anchor.textContent;
+      if (anchor.querySelector?.(".badge, .count, [data-count]")) {
+        const copy = anchor.cloneNode(true);
+        for (const mark of copy.querySelectorAll(".badge, .count, [data-count]")) mark.remove();
+        text = copy.textContent;
+      }
+      const label = clean(text || anchor.title || anchor.getAttribute("aria-label"))
+        .replace(/(?:\s*[-·|–—]?\s*(?:\([\d.,]+\)|\[[\d.,]+\]|\b[\d.,]+[km]?\s+(?:views?|comments?|likes?|pages?|photos?|images?)))+$/i, "")
+        .trim();
+      if (!found.has(url) || !found.get(url).label) found.set(url, { url, label });
     }
     return { title, links: [...found.values()] };
+  }
+
+  function imageName(url) {
+    if (url.startsWith("data:")) return "Inline image";
+    const filename = new URL(url).pathname.split("/").pop() || "Image";
+    try { return decodeURIComponent(filename); } catch { return filename; }
+  }
+
+  function isUiUrl(url) {
+    return !url.startsWith("data:") && /avatar|profile|emoji|icon/i.test(url);
+  }
+
+  // Choose one coherent list. Never join separate lists or send the page's
+  // application state back to the panel. Only plain data properties are read.
+  function embeddedGallery() {
+    const origin = new URL(pageUrl).origin + "/";
+    const seen = new WeakSet();
+    let best = null, remaining = 100000;
+    const stateKeys = ["__DATA__", "__NEXT_DATA__", "__INITIAL_STATE__", "__NUXT__"];
+    const ancillary = /avatar|profile|comment|emoji|icon|logo|sprite|thumb|banner|navigation|tracking/i;
+    const imageKey = /image|photo|gallery|slide|picture|frame|scan|artwork/i;
+    const file = /\.(?:avif|webp|jpe?g|jfif|png|apng|gif|bmp|svg|jxl|ico)(?:$|[?#])/i;
+
+    function field(value, key) {
+      if (!value || typeof value !== "object") return;
+      return Object.getOwnPropertyDescriptor(value, key)?.value;
+    }
+
+    function candidate(value, key) {
+      const object = typeof value === "object" && value !== null;
+      const fields = object ? ["image", "src", "url", "link"] : [""];
+      for (const name of fields) {
+        const raw = object ? field(value, name) : value;
+        if (typeof raw !== "string" || !raw.trim()) continue;
+        const path = raw.trim().replace(/\\\//g, "/");
+        const url = resolve(path, true, origin);
+        if (!url) continue;
+        const known = file.test(url) || /[?&](?:format|fm)=(?:png|jpe?g|webp|avif)(?:&|$)/i.test(url);
+        // Extensionless endpoints need image-specific context. Ordinary
+        // lists of relative links and application strings are not galleries.
+        const imageField = name === "src" || name === "image" || imageKey.test(key) ||
+          /\/(?:images?|photos?|pictures?|scans?)\//i.test(path);
+        const endpoint = imageField && path.includes("/") &&
+          !/\.(?:html?|php|json|js|css|pdf|mp4)(?:$|[?#])/i.test(url);
+        if (!known && !endpoint && !url.startsWith("data:image/")) continue;
+        return { url, known, alt: cleanText(field(value, "alt") || field(value, "title")) };
+      }
+    }
+
+    function cleanText(value) {
+      return typeof value === "string" ? clean(value).slice(0, 300) : "";
+    }
+
+    function evaluate(list, key) {
+      if (list.length < 2 || list.length > remaining) return;
+      const images = new Map();
+      let identified = 0;
+      for (let n = 0; n < list.length; n++) {
+        if (--remaining <= 0) return;
+        const entry = field(list, n);
+        if (entry == null) continue;
+        const item = candidate(entry, key);
+        if (!item) return;
+        if (isUiUrl(item.url) || images.has(item.url)) continue;
+        if (item.known) identified++;
+        images.set(item.url, {
+          url: item.url, alt: item.alt, filename: imageName(item.url), width: 0, height: 0, exact: false
+        });
+      }
+      if (images.size < 2) return;
+      const score = (imageKey.test(key) ? 8 : /pages|files|items/i.test(key) ? 5 : 0) +
+        (identified / images.size) * 3 + Math.log2(images.size);
+      if (!best || score > best.score) best = { score, images: [...images.values()] };
+    }
+
+    function visit(value, key = "", depth = 0) {
+      if (!value || typeof value !== "object" || depth > 24 || seen.has(value) || remaining <= 0) return;
+      seen.add(value);
+      if (Array.isArray(value)) evaluate(value, key);
+      for (const property of Object.keys(value)) {
+        if (--remaining <= 0) break;
+        if (ancillary.test(property)) continue;
+        const child = field(value, property);
+        if (child && typeof child === "object") visit(child, property, depth + 1);
+      }
+    }
+
+    function inspect(value) {
+      try {
+        if (typeof value === "string") value = JSON.parse(value);
+        visit(value);
+      } catch { /* A global may contain an opaque object or a non-JSON string. */ }
+    }
+
+    function parse(text) {
+      try { inspect(JSON.parse(text)); } catch { /* Non-JSON scripts stay inert. */ }
+    }
+
+    // Locate the end of a JSON literal without treating a bracket inside a
+    // quoted string as syntax. No inline script or expression is evaluated.
+    function endOfJson(text, start) {
+      let quoted = false, depth = 0;
+      for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (quoted && ch === "\\") { i++; continue; }
+        if (ch === '"') quoted = !quoted;
+        if (quoted) continue;
+        if (ch === "{" || ch === "[") depth++;
+        if ((ch === "}" || ch === "]") && --depth === 0) return i + 1;
+      }
+      return -1;
+    }
+
+    if (live && typeof window !== "undefined") {
+      for (const key of stateKeys) {
+        try { inspect(field(window, key)); } catch { /* Ignore inaccessible globals. */ }
+      }
+    }
+    for (const script of doc.scripts || []) {
+      if (script.src || remaining <= 0) continue;
+      const text = script.textContent?.trim();
+      if (!text || text.length > 12 * 1024 * 1024) continue;
+      if (/^(?:application|text)\/(?:[\w.-]+\+)?json\b/i.test(script.type) ||
+          stateKeys.includes(script.id) || script.id === "__NUXT_DATA__") {
+        parse(text);
+        continue;
+      }
+      // Some servers serialize the JSON twice. Decode the literal as data
+      // and never call a function from the page or interpret JavaScript.
+      const wrapped = /\bJSON\.parse\(\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\)/g;
+      let match;
+      while ((match = wrapped.exec(text))) {
+        const literal = match[1];
+        if (literal[0] === '"') parse(literal);
+        else parse(literal.slice(1, -1).replace(/\\'/g, "'"));
+      }
+      const assignment = /(?:\b(?:window|globalThis|self)\s*(?:\.\s*[\w$]+|\[\s*["'][\w$]+["']\s*\])|\b(?:var|let|const)\s+[\w$]+|\b__(?:DATA|NEXT_DATA|INITIAL_STATE|NUXT)__)\s*=\s*(?=\{|\[)/g;
+      while (assignment.exec(text)) {
+        const start = assignment.lastIndex;
+        const end = endOfJson(text, start);
+        if (end < 0) break;
+        parse(text.slice(start, end));
+        assignment.lastIndex = end;
+      }
+    }
+    return best?.images || [];
   }
 
   // URL tokens can contain commas, including those in CDN transforms and
@@ -83,6 +237,7 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true) {
   // so a thumbnail in the header cannot hide the same URL in the gallery.
   const uiContainers = '[class*="avatar" i], [class*="comment" i], [id*="comment" i], header, footer, nav';
   const hidden = new Set();
+  let contentImages = 0;
   for (const node of doc.querySelectorAll("picture, img")) {
     const picture = node.localName === "picture";
     if (!picture && node.closest("picture")) continue;
@@ -112,10 +267,12 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true) {
     const url = best?.url || original || lazy || current || src;
     if (!url) continue;
 
-    if (live && ignoreUi) {
-      const renderedWidth = img.getBoundingClientRect().width;
-      const uiUrl = !url.startsWith("data:") && /avatar|profile|emoji|icon/i.test(url);
-      if (renderedWidth < 120 || img.closest(uiContainers) || uiUrl) {
+    const ui = isUiUrl(url) || !!img.closest(uiContainers);
+    const placeholder = !url.startsWith("data:") && /(?:^|[/_.-])(?:logo|loading|spinner|placeholder|spacer|pixel)(?:[_.-]|$)/i.test(url);
+    if (!ui && !placeholder) contentImages++;
+    if (live && (ignoreUi || renderedBatch)) {
+      const small = !renderedBatch && img.getBoundingClientRect().width < 120;
+      if (small || ui || (renderedBatch && placeholder)) {
         if (!found.has(url)) hidden.add(url);
         continue;
       }
@@ -144,15 +301,58 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true) {
     const prior = found.get(url);
     const alt = clean(img.getAttribute("alt") || img.getAttribute("aria-label"));
     if (!prior) {
-      let filename = url.startsWith("data:") ? "Inline image" : new URL(url).pathname.split("/").pop();
-      try { filename = decodeURIComponent(filename); } catch { /* Preserve non-UTF-8 paths. */ }
-      found.set(url, { url, alt, filename: filename || "Image", width, height, exact });
+      found.set(url, { url, alt, filename: imageName(url), width, height, exact });
     } else {
       if (!prior.alt) prior.alt = alt;
       if (exact || !prior.width) Object.assign(prior, { width, height, exact });
     }
   }
-  return { title, images: [...found.values()], hiddenCount: hidden.size };
+  const dom = [...found.values()];
+  const embedded = embeddedGallery();
+  const shell = !embedded.length && !!doc.scripts?.length && !contentImages;
+  return {
+    title, source: embedded.length ? "embedded" : "dom",
+    images: embedded.length ? embedded : dom,
+    domImages: embedded.length && live && !renderedBatch ? dom : [],
+    hiddenCount: hidden.size, shell, hasScripts: !!doc.scripts?.length
+  };
+}
+
+function linkPath(url) {
+  const parsed = new URL(url);
+  const path = /^#!?\//.test(parsed.hash) ? parsed.hash.replace(/^#!/, "#") : parsed.pathname;
+  return path.replace(/\/+$/, "");
+}
+
+// Count unique links at each directory boundary. Give the most specific
+// repeated prefix priority when two nested groups contain the same links.
+function linkGroups(entries, limit = 5) {
+  const counts = new Map();
+  const seen = new Set();
+  for (const entry of entries) {
+    const url = queueUrl(entry.url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const path = linkPath(url);
+    let end = path.indexOf("/", path.startsWith("#") ? 2 : 1);
+    for (let depth = 0; end > 0 && depth < 6; depth++) {
+      const prefix = path.slice(0, end + 1);
+      counts.set(prefix, (counts.get(prefix) || 0) + 1);
+      end = path.indexOf("/", end + 1);
+    }
+  }
+  const groups = [];
+  for (const [prefix, count] of counts) {
+    if (count < 2) continue;
+    const parent = prefix.slice(0, prefix.lastIndexOf("/", prefix.length - 2) + 1);
+    if (counts.get(parent) === count) {
+      const duplicate = groups.find(group => group.prefix === parent);
+      if (duplicate) duplicate.prefix = prefix;
+    } else {
+      groups.push({ prefix, count });
+    }
+  }
+  return groups.sort((a, b) => b.count - a.count).slice(0, limit);
 }
 
 function meetsWidth(image, minimum) {
@@ -179,7 +379,7 @@ function queueUrl(input) {
   try {
     const url = new URL(input.trim());
     if (url.username || url.password || !["http:", "https:"].includes(url.protocol)) return "";
-    url.hash = "";
+    if (!/^#!?\//.test(url.hash)) url.hash = "";
     return url.href;
   } catch {
     return "";
@@ -230,15 +430,31 @@ function missingImage(status) {
   return status === 404 || status === 410;
 }
 
-async function request(type, url, signal) {
-  signal.throwIfAborted();
-  let result = await chrome.runtime.sendMessage({ type, url });
+let requestNumber = 0;
+
+async function request(type, url, signal, sourcePageUrl) {
+  async function send(refresh) {
+    signal.throwIfAborted();
+    const requestId = ++requestNumber;
+    const lifetime = chrome.runtime.connect({ name: "fetch:" + requestId });
+    const abort = () => {
+      chrome.runtime.sendMessage({ type: "CANCEL_FETCH", requestId }).catch(() => {});
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      return await chrome.runtime.sendMessage({ type, url, sourcePageUrl, refresh, requestId });
+    } finally {
+      signal.removeEventListener("abort", abort);
+      lifetime.disconnect();
+    }
+  }
+  let result = await send(false);
   signal.throwIfAborted();
   // Retry the image once, bypassing any cached "not found" response. Never
   // treat a missing webpage or a rate limit on the retry as a missing image.
   if (type === "FETCH_IMAGE" && missingImage(result?.status)) {
     await wait(400, signal);
-    result = await chrome.runtime.sendMessage({ type, url, refresh: true });
+    result = await send(true);
     signal.throwIfAborted();
   }
   if (!result?.ok) {
@@ -249,10 +465,10 @@ async function request(type, url, signal) {
   return result;
 }
 
-async function loadImage(item, signal) {
+async function loadImage(item, signal, sourcePageUrl) {
   const image = new Image();
   image.src = item.url.startsWith("data:") ? item.url :
-    (await request("FETCH_IMAGE", item.url, signal)).dataUrl;
+    (await request("FETCH_IMAGE", item.url, signal, sourcePageUrl)).dataUrl;
   await image.decode();
   signal.throwIfAborted();
   item.width = image.naturalWidth;
@@ -262,8 +478,8 @@ async function loadImage(item, signal) {
   return image;
 }
 
-async function makeJpeg(item, job, signal) {
-  const image = await loadImage(item, signal);
+async function makeJpeg(item, job, signal, sourcePageUrl) {
+  const image = await loadImage(item, signal, sourcePageUrl);
   let canvas;
   try {
     // HTML dimensions may describe the layout or a placeholder. Use the
@@ -328,7 +544,7 @@ const $ = id => document.getElementById(id);
 const newList = () => ({ items: [], selected: new Set(), reverse: false });
 const state = {
   mode: "gallery", gallery: newList(), batch: newList(),
-  source: null, job: null, controller: null, measuring: false,
+  source: null, sources: {}, job: null, controller: null, measuring: false,
   scanning: false, linking: false
 };
 
@@ -337,10 +553,24 @@ function minimumWidth() {
   return Number.isFinite(value) ? Math.max(0, Math.min(65535, Math.round(value))) : 300;
 }
 
+function orderQueue(items, prefix, order) {
+  const entries = items.filter(item => !prefix || linkPath(item.url).startsWith(prefix));
+  if (order === "reverse") return entries.reverse();
+  if (order === "asc" || order === "desc") {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    const sign = order === "desc" ? -1 : 1;
+    entries.sort((a, b) => sign * (collator.compare(a.label || a.url, b.label || b.url) ||
+      collator.compare(a.url, b.url)));
+  }
+  return entries;
+}
+
 function listing() {
   const list = state[state.mode];
-  const entries = state.mode === "batch" ? list.items :
-    list.items.filter(item => meetsWidth(item, minimumWidth()));
+  const minimum = minimumWidth();
+  const entries = state.mode === "batch" ?
+    orderQueue(list.items, list.prefix, $("batchOrder").value) :
+    list.items.filter(item => meetsWidth(item, minimum));
   const numbered = entries.map((item, i) => ({ item, index: i + 1 }));
   return list.reverse ? numbered.reverse() : numbered;
 }
@@ -350,9 +580,9 @@ function captureJob() {
   const list = state[state.mode];
   const selected = listing().filter(({ item }) => list.selected.has(item.url));
   const pages = batch ? selected.map(({ item, index }) => ({ ...item, index })) :
-    [{ index: 1, label: state.source.title, images: selected.map(entry => entry.item) }];
+    [{ index: 1, url: state.source.url, label: state.source.title, images: selected.map(entry => entry.item) }];
   return {
-    pages, batch, size: list.items.length,
+    pages, batch, size: list.items.length, fallback: batch && $("fallback").checked,
     title: batch ? safeName($("collection").value, "Collection", 70) : state.source.title,
     collection: $("collection").value, minimum: minimumWidth(), quality: Number($("quality").value),
     saveAs: !batch && $("saveAs").checked, delay: Number($("delay").value) * 1000,
@@ -366,38 +596,136 @@ function failedPages(job) {
 
 async function fetchGallery(url, signal) {
   const response = await request("FETCH_HTML", url, signal);
-  return scanPage(response.url || url, null, response.html);
+  const sourcePageUrl = response.url || url;
+  return { ...scanPage(sourcePageUrl, null, response.html), sourcePageUrl };
+}
+
+async function scanRenderedTab(tabId, signal) {
+  const deadline = Date.now() + 18000;
+  let loadedAt = 0, previous = "", latest;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.status === "complete" && queueUrl(tab.url || "")) {
+      signal.throwIfAborted();
+      const [frame] = await chrome.scripting.executeScript({
+        target: { tabId }, world: "MAIN", func: scanPage,
+        args: [tab.url, null, null, false, true]
+      });
+      signal.throwIfAborted();
+      const result = frame?.result;
+      if (result) {
+        loadedAt ||= Date.now();
+        latest = { ...result, sourcePageUrl: tab.url };
+        const elapsed = Date.now() - loadedAt;
+        // Empty shells can finish loading before a framework renders its
+        // first images. Allow a short settling period for partial DOM lists.
+        const urls = result.images.map(image => image.url).join("\n");
+        if (result.source === "embedded" || !result.hasScripts ||
+            (urls && urls === previous && elapsed >= 750) || elapsed >= 5000) {
+          return latest;
+        }
+        previous = urls;
+      }
+    }
+    await wait(250, signal);
+  }
+  if (latest) return latest;
+  throw new Error("Background tab timed out while loading.");
+}
+
+async function renderGallery(url, signal) {
+  signal.throwIfAborted();
+  setPhase("Loading a temporary background tab…");
+  const port = chrome.runtime.connect({ name: "render-page" });
+  let ready, closed, error, done = false, closing = false;
+  const opened = new Promise(resolve => { ready = resolve; });
+  const removed = new Promise(resolve => { closed = resolve; });
+  function finish(reason) {
+    if (done) return;
+    done = true;
+    error = reason;
+    ready(null);
+    closed();
+  }
+  port.onMessage.addListener(message => {
+    if (Number.isInteger(message.tabId)) ready(message.tabId);
+    else finish(message.error);
+  });
+  port.onDisconnect.addListener(() => {
+    finish(chrome.runtime.lastError?.message || "Background tab disconnected.");
+  });
+  function close() {
+    if (done || closing) return;
+    closing = true;
+    port.postMessage({ type: "CLOSE" });
+  }
+  try {
+    port.postMessage({ type: "OPEN", url, windowId });
+    signal.addEventListener("abort", close, { once: true });
+    const id = await opened;
+    signal.throwIfAborted();
+    if (id === null) throw new Error(error || "The background tab did not open.");
+    return await Promise.race([
+      scanRenderedTab(id, signal),
+      removed.then(() => {
+        signal.throwIfAborted();
+        throw new Error(error || "The background tab closed before the scan finished.");
+      })
+    ]);
+  } finally {
+    // Wait for the worker to confirm removal before starting image fetches.
+    signal.removeEventListener("abort", close);
+    try {
+      close();
+      await removed;
+    } finally {
+      port.disconnect();
+    }
+    if (error && !signal.aborted) throw new Error(error);
+  }
 }
 
 async function exportPage(job, page, row, signal) {
-  const gallery = job.batch ? await fetchGallery(page.url, signal) :
-    { title: page.label, images: page.images };
-  row.name.textContent = gallery.title;
-  const items = gallery.images;
+  let gallery = job.batch ? await fetchGallery(page.url, signal) :
+    { title: page.label, images: page.images, sourcePageUrl: page.url };
   const pages = [];
+  const attempted = new Set();
+  let canRender = job.batch && job.fallback;
   try {
-    for (const [i, image] of items.entries()) {
-      signal.throwIfAborted();
-      imageProgress(i, items.length);
-      setPhase(`Processing image ${i + 1} of ${items.length}…`);
-      try {
-        const jpeg = await makeJpeg(image, job, signal);
+    while (true) {
+      row.name.textContent = gallery.title;
+      const sourceUrl = gallery.sourcePageUrl || page.url;
+      const items = job.batch && gallery.shell ? [] :
+        gallery.images.filter(image => !attempted.has(image.url));
+      for (const [i, image] of items.entries()) {
         signal.throwIfAborted();
-        if (jpeg) pages.push(jpeg);
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!missingImage(error.status)) {
-          throw new Error(`Image ${i + 1} (${image.filename}) — ${error.message}`);
+        attempted.add(image.url);
+        imageProgress(i, items.length);
+        setPhase(`Processing image ${i + 1} of ${items.length}…`);
+        try {
+          const jpeg = await makeJpeg(image, job, signal, sourceUrl);
+          signal.throwIfAborted();
+          if (jpeg) pages.push(jpeg);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!missingImage(error.status)) {
+            throw new Error(`Image ${i + 1} (${image.filename}) — ${error.message}`);
+          }
+          logSkipped(row, image.url, error.status);
         }
-        logSkipped(row, image.url, error.status);
+        imageProgress(i + 1, items.length);
       }
-      imageProgress(i + 1, items.length);
+      if (pages.length || !canRender) break;
+      canRender = false;
+      gallery = await renderGallery(page.url, signal);
+      signal.throwIfAborted();
     }
 
     if (!pages.length) {
       if (row.skipped.length) throw new Error(`No valid images remain. ${skipSummary(row)}.`);
-      throw new Error(items.length ? "No images meet the minimum width." :
-        "No image sources found in the page HTML.");
+      throw new Error(attempted.size ? "No images meet the minimum width." :
+        "No image sources found on this page.");
     }
     const count = pages.length;
     const filename = pdfPath(job, page, gallery.title);
@@ -405,7 +733,6 @@ async function exportPage(job, page, row, signal) {
     const saved = await savePdf(pages, filename, job.saveAs);
     return saved ? count : 0;
   } finally {
-    // Discard partial output on errors and cancellation as well.
     pages.length = 0;
   }
 }
@@ -494,6 +821,34 @@ function resolution(item) {
   return item.exact ? size : "≈ " + size;
 }
 
+function renderGroups() {
+  const container = $("groups");
+  const batch = state.batch;
+  const groups = linkGroups(batch.items);
+  if (batch.prefix && !groups.some(group => group.prefix === batch.prefix)) {
+    const count = batch.items.filter(item => linkPath(item.url).startsWith(batch.prefix)).length;
+    if (count) groups.unshift({ prefix: batch.prefix, count });
+    else batch.prefix = "";
+  }
+  container.replaceChildren();
+  container.hidden = !groups.length;
+  if (!groups.length) return;
+  for (const { prefix, count } of [{ prefix: "", count: batch.items.length }, ...groups]) {
+    const chip = element("button", "");
+    chip.title = prefix || "Show all queued pages";
+    chip.setAttribute("aria-pressed", String(prefix === (batch.prefix || "")));
+    chip.append(element("span", "", prefix || "All"), element("b", "", String(count)));
+    chip.addEventListener("click", () => {
+      batch.prefix = prefix;
+      $("range").value = "";
+      $("list").scrollTop = 0;
+      message();
+      render();
+    });
+    container.append(chip);
+  }
+}
+
 function renderList() {
   const batch = state.mode === "batch";
   const list = state[state.mode];
@@ -538,6 +893,7 @@ function renderList() {
     box.checked = list.selected.has(item.url);
     box.disabled = state.measuring;
     box.addEventListener("change", () => {
+      $("range").value = "";
       if (box.checked) list.selected.add(item.url);
       else list.selected.delete(item.url);
       updateSelection();
@@ -622,6 +978,10 @@ function render() {
   $("queueTools").hidden = !batch;
   $("outputOptions").hidden = !batch;
   $("galleryOptions").hidden = batch;
+  $("fallbackOption").hidden = !batch;
+  $("batchOrder").hidden = !batch;
+  $("reverse").hidden = batch;
+  if (batch) renderGroups();
   $("scanLinks").disabled = $("addUrls").disabled = state.linking;
   $("exportText").textContent = batch ? "Export Selected Pages" : "Export Gallery to PDF";
   $("tip").textContent = batch ? "One PDF per page in WebGalleryPDF under Downloads." :
@@ -629,6 +989,12 @@ function render() {
   if (!batch && source) {
     $("host").textContent = new URL(source.url).hostname;
     $("pageTitle").textContent = $("pageTitle").title = source.title;
+    const embedded = source.kind === "embedded";
+    $("sourceRow").hidden = !state.gallery.items.length;
+    $("sourceBadge").textContent = embedded ? "Source: Embedded gallery data" : "Source: DOM images";
+    $("switchSource").hidden = !state.sources.embedded || !state.sources.dom.items.length;
+    $("switchSource").disabled = state.scanning || busy;
+    $("switchSource").textContent = embedded ? "Use DOM images" : "Use embedded data";
     $("hiddenCount").hidden = !source.hiddenCount;
     $("hiddenCount").textContent = `${source.hiddenCount} hidden`;
     const pending = state.gallery.items.some(image => !image.exact);
@@ -725,7 +1091,22 @@ async function readTab(linkFilter = null) {
   return frame?.result ? { ...frame.result, url: tab.url, id: tab.id } : null;
 }
 
-function scheduleScan(delay = 0) {
+function galleryList(items, prior) {
+  const list = newList();
+  list.items = items;
+  list.reverse = prior?.reverse || false;
+  const previous = new Map(prior?.items.map(image => [image.url, image]));
+  for (const item of items) {
+    const old = previous.get(item.url);
+    if (!old || prior.selected.has(item.url)) list.selected.add(item.url);
+    if (old?.exact && !item.exact) {
+      Object.assign(item, { width: old.width, height: old.height, exact: true });
+    }
+  }
+  return list;
+}
+
+function scheduleScan(delay = 0, retries = 2) {
   if (state.controller) {
     pendingScan = true;
     return;
@@ -746,22 +1127,19 @@ function scheduleScan(delay = 0) {
     state.scanning = false;
     state.scanError = error;
     const same = page && state.source?.url === page.url && state.source.id === page.id;
-    const prior = state.gallery;
-    const list = newList();
-    list.items = page?.images || [];
-    list.reverse = !!same && prior.reverse;
-    const previous = new Map(prior.items.map(image => [image.url, image]));
-    for (const item of list.items) {
-      const old = previous.get(item.url);
-      if (!same || !old || prior.selected.has(item.url)) list.selected.add(item.url);
-      if (same && old?.exact && !item.exact) {
-        Object.assign(item, { width: old.width, height: old.height, exact: true });
-      }
-    }
-    state.gallery = list;
+    const prior = same ? state.sources : {};
+    const preference = same ? state.source.preference : null;
+    const embedded = page?.source === "embedded";
+    state.sources = { dom: galleryList(embedded ? page.domImages : page?.images || [], prior.dom) };
+    if (embedded) state.sources.embedded = galleryList(page.images, prior.embedded);
+    const kind = state.sources[preference]?.items.length ? preference : page?.source || "dom";
+    state.gallery = state.sources[kind];
     state.source = page ? {
-      url: page.url, id: page.id, title: page.title, hiddenCount: page.hiddenCount
+      url: page.url, id: page.id, title: page.title, hiddenCount: page.hiddenCount, kind, preference
     } : null;
+    if (page?.shell && retries && !state.controller) {
+      scanTimer = setTimeout(() => scheduleScan(0, retries - 1), 1100);
+    }
     if (state.mode === "gallery") {
       message();
       if (!same) {
@@ -810,7 +1188,7 @@ async function checkSizes() {
       signal.throwIfAborted();
       $("measureLabel").textContent = `Checking image ${i + 1} of ${unknown.length}…`;
       try {
-        const image = await loadImage(item, signal);
+        const image = await loadImage(item, signal, state.source.url);
         image.removeAttribute("src");
       } catch {
         signal.throwIfAborted();
@@ -829,17 +1207,22 @@ async function checkSizes() {
 
 function addPages(entries) {
   const list = state.batch;
-  const known = new Set(list.items.map(item => item.url));
+  const known = new Map(list.items.map(item => [item.url, item]));
+  list.prefix = "";
+  $("range").value = "";
   let added = 0, invalid = 0, duplicate = 0;
   for (const entry of entries) {
     const url = queueUrl(entry.url);
     if (!url) {
       invalid++;
     } else if (known.has(url)) {
+      const existing = known.get(url);
+      if (!existing.label && entry.label) existing.label = entry.label;
       duplicate++;
     } else {
-      known.add(url);
-      list.items.push({ url, label: entry.label });
+      const item = { url, label: entry.label };
+      known.set(url, item);
+      list.items.push(item);
       list.selected.add(url);
       added++;
     }
@@ -878,9 +1261,17 @@ function switchMode(mode) {
   render();
 }
 
+function updateVisibleSelection(selected, rows, positions) {
+  // Other link groups keep their own choices when this group changes.
+  for (const { item, index } of rows) {
+    if (positions.has(index)) selected.add(item.url);
+    else selected.delete(item.url);
+  }
+}
+
 function selectRows(positions) {
   const list = state[state.mode];
-  list.selected = new Set(listing().filter(row => positions.has(row.index)).map(row => row.item.url));
+  updateVisibleSelection(list.selected, listing(), positions);
   message();
   renderList();
 }
@@ -895,6 +1286,23 @@ $("rescan").addEventListener("click", () => {
   scheduleScan();
 });
 $("check").addEventListener("click", checkSizes);
+$("switchSource").addEventListener("click", () => {
+  if (!state.source || state.controller || state.scanning) return;
+  const kind = state.source.kind === "dom" ? "embedded" : "dom";
+  if (!state.sources[kind]?.items.length) return;
+  state.source.kind = state.source.preference = kind;
+  state.gallery = state.sources[kind];
+  $("range").value = "";
+  $("list").scrollTop = 0;
+  message();
+  render();
+});
+$("batchOrder").addEventListener("change", () => {
+  $("range").value = "";
+  $("list").scrollTop = 0;
+  message();
+  renderList();
+});
 $("ignoreUi").addEventListener("change", () => {
   $("range").value = "";
   $("list").scrollTop = 0;
@@ -910,8 +1318,14 @@ $("minimum").addEventListener("change", () => {
   $("minimum").value = String(minimumWidth());
   if (state.mode === "gallery") renderList();
 });
-$("selectAll").addEventListener("click", () => selectRows(new Set(listing().map(row => row.index))));
-$("clear").addEventListener("click", () => selectRows(new Set()));
+$("selectAll").addEventListener("click", () => {
+  $("range").value = "";
+  selectRows(new Set(listing().map(row => row.index)));
+});
+$("clear").addEventListener("click", () => {
+  $("range").value = "";
+  selectRows(new Set());
+});
 $("applyRange").addEventListener("click", () => {
   try {
     selectRows(parseRange($("range").value, listing().length));

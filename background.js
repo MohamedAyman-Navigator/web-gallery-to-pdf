@@ -22,16 +22,64 @@ function toDataUrl(buffer, mediaType) {
   return `data:${mediaType};base64,${btoa(parts.join(""))}`;
 }
 
-async function fetchAsset({ type, url, refresh = false }) {
-  const target = new URL(url);
-  if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) {
+const REFERER_RULE = 9001;
+const activeRequests = new Map();
+
+function webUrl(raw) {
+  const url = new URL(raw);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
     throw new Error("Expected an HTTP or HTTPS URL without embedded credentials.");
   }
+  return url;
+}
+
+function removeReferer() {
+  return chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [REFERER_RULE] });
+}
+
+function setImageReferer(sourcePageUrl, target) {
+  const value = webUrl(sourcePageUrl).origin + "/";
+  return chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [REFERER_RULE],
+    addRules: [{
+      id: REFERER_RULE,
+      priority: 1,
+      action: {
+        type: "modifyHeaders",
+        requestHeaders: [{ header: "Referer", operation: "set", value }]
+      },
+      condition: {
+        initiatorDomains: [chrome.runtime.id],
+        resourceTypes: ["xmlhttprequest", "image"],
+        urlFilter: "|" + target.origin + "/"
+      }
+    }]
+  });
+}
+
+// A session rule survives a worker restart. Clear stale state first, then
+// serialize requests from different windows so the fixed ID cannot collide.
+let network = removeReferer().catch(error => console.error("Rule cleanup failed", error));
+
+async function fetchAsset(message, signal) {
+  signal.throwIfAborted();
+  const target = webUrl(message.url);
+  if (message.type === "FETCH_HTML") return readResponse(message, target, signal);
+  try {
+    await setImageReferer(message.sourcePageUrl, target);
+    signal.throwIfAborted();
+    return await readResponse(message, target, signal);
+  } finally {
+    await removeReferer();
+  }
+}
+
+async function readResponse({ type, refresh }, target, signal) {
   const html = type === "FETCH_HTML";
   const response = await fetch(target.href, {
     credentials: "include",
     cache: html ? "no-cache" : refresh ? "reload" : "default",
-    signal: AbortSignal.timeout(30000)
+    signal: AbortSignal.any([signal, AbortSignal.timeout(25000)])
   });
   if (!response.ok) {
     return {
@@ -56,15 +104,77 @@ async function fetchAsset({ type, url, refresh = false }) {
   return { ok: true, dataUrl: toDataUrl(data, mime || "application/octet-stream") };
 }
 
+function isPanel(sender) {
+  return sender?.id === chrome.runtime.id && sender.url === chrome.runtime.getURL("sidepanel.html");
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!["FETCH_IMAGE", "FETCH_HTML"].includes(message?.type)) return false;
-  // No page scripts or external extensions can use this as a general fetch service.
-  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("sidepanel.html")) {
+  if (!["FETCH_IMAGE", "FETCH_HTML", "CANCEL_FETCH"].includes(message?.type)) return false;
+  if (!isPanel(sender)) {
     respond({ ok: false, error: "This request must come from the side panel." });
     return false;
   }
-  fetchAsset(message).then(respond, error => {
+  const key = sender.documentId + ":" + message.requestId;
+  if (message.type === "CANCEL_FETCH") {
+    activeRequests.get(key)?.abort();
+    respond({ ok: true });
+    return false;
+  }
+  const controller = new AbortController();
+  activeRequests.set(key, controller);
+  const work = network.then(() => fetchAsset(message, controller.signal));
+  network = work.catch(() => {}).finally(() => activeRequests.delete(key));
+  work.then(respond, error => {
     respond({ ok: false, error: error.message || "Network request failed." });
   });
   return true;
+});
+
+// A port lasts for just one network operation or one temporary tab.
+chrome.runtime.onConnect.addListener(port => {
+  if (!isPanel(port.sender)) return;
+  if (/^fetch:\d+$/.test(port.name)) {
+    // The browser disconnects the port even when a panel is destroyed
+    // before it can send its Cancel message.
+    const key = port.sender.documentId + ":" + port.name.slice(6);
+    port.onDisconnect.addListener(() => activeRequests.get(key)?.abort());
+    return;
+  }
+  if (port.name !== "render-page") return;
+  let started = false, disconnected = false, finish;
+  const finished = new Promise(resolve => { finish = resolve; });
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+    finish();
+  });
+  port.onMessage.addListener(message => {
+    if (message.type === "CLOSE") return finish();
+    if (message.type !== "OPEN" || started) return;
+    started = true;
+    openTab(message).then(() => {
+      if (!disconnected) port.postMessage({ closed: true });
+    }, error => {
+      if (!disconnected) port.postMessage({ error: error.message });
+    });
+  });
+
+  async function openTab({ url, windowId }) {
+    const target = webUrl(url);
+    const tab = await chrome.tabs.create({ url: target.href, active: false, windowId });
+    // Bound tab lifetime even if the page's main thread stops responding.
+    const timeout = setTimeout(() => finish("Background tab timed out."), 22000);
+    try {
+      if (!disconnected) port.postMessage({ tabId: tab.id });
+      const reason = await finished;
+      if (reason) throw new Error(reason);
+    } finally {
+      clearTimeout(timeout);
+      try {
+        await chrome.tabs.remove(tab.id);
+      } catch (error) {
+        // Closing the temporary tab by hand is also a successful cleanup.
+        if (await chrome.tabs.get(tab.id).catch(() => null)) throw error;
+      }
+    }
+  }
 });

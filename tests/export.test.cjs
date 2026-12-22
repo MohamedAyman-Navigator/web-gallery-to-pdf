@@ -7,6 +7,11 @@ const { resolveObjectURL } = require("node:buffer");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const vm = require("node:vm");
+const { randomUUID } = require("node:crypto");
+
+// Synthetic origins keep the test independent of any real host.
+const base = new URL("https://" + randomUUID() + ":8443/").href;
+const source = base + "collections/one?view=large#top";
 
 // 300 × 8 black RGB JPEG, exactly on the default width boundary.
 const jpeg = Buffer.from(
@@ -43,6 +48,8 @@ class Element {
 
 function setup(responses) {
   const calls = [], downloads = [], elements = new Map();
+  const rules = new Map(), updates = [], activeRules = [];
+  let connect;
   const event = { addListener() {}, removeListener() {} };
   const document = {
     getElementById(id) {
@@ -61,8 +68,17 @@ function setup(responses) {
   // all run here. Only the network and browser APIs are replaced.
   let handleMessage;
   const runtime = {
-    id: "local", getURL: path => "chrome-extension://local/" + path,
+    id: "local", getURL: path => "chrome-extension://" + runtime.id + "/" + path,
     onStartup: event, onInstalled: event,
+    onConnect: { addListener(fn) { connect = fn; } },
+    connect({ name }) {
+      const port = {
+        name, sender: { id: runtime.id, url: runtime.getURL("sidepanel.html") },
+        onDisconnect: { addListener(fn) { port.disconnect = fn; } }
+      };
+      connect(port);
+      return port;
+    },
     onMessage: { addListener(fn) { handleMessage = fn; } },
     sendMessage: message => new Promise(resolve => {
       handleMessage(message, { id: runtime.id, url: runtime.getURL("sidepanel.html") }, resolve);
@@ -70,6 +86,13 @@ function setup(responses) {
   };
   const chrome = {
     runtime,
+    declarativeNetRequest: {
+      async updateSessionRules(update) {
+        updates.push(update);
+        for (const id of update.removeRuleIds || []) rules.delete(id);
+        for (const rule of update.addRules || []) rules.set(rule.id, rule);
+      }
+    },
     sidePanel: { async setPanelBehavior() {} },
     tabs: { onActivated: event, onUpdated: event },
     windows: { getCurrent: () => new Promise(() => {}) },
@@ -82,10 +105,11 @@ function setup(responses) {
     }
   };
   const context = vm.createContext({
-    chrome, document, URL, TextEncoder, Uint8Array, Blob, AbortSignal, btoa,
+    chrome, document, URL, TextEncoder, Uint8Array, Blob, AbortSignal, AbortController, btoa,
     clearTimeout, setTimeout: fn => setTimeout(fn, 0),
     async fetch(url, options) {
       calls.push([url, options.cache]);
+      activeRules.push(rules.get(9001));
       const status = responses.shift();
       const data = url.endsWith("tiny") ? Uint8Array.of(0) : jpeg;
       return new Response(data, { status, headers: { "Content-Type": "image/jpeg" } });
@@ -103,8 +127,8 @@ function setup(responses) {
   }
   const job = { saved: new Set(), failed: new Set(), minimum: 300, quality: 0.92 };
   async function run(names, batch = false) {
-    const images = names.map(filename => ({ url: "https://example.test/" + filename, filename }));
-    const page = { index: 1, label: "Album", images };
+    const images = names.map(filename => ({ url: base + filename, filename }));
+    const page = { index: 1, label: "Album", images, url: source };
     Object.assign(job, { batch, pages: [page], size: 1, collection: "Folder" });
     if (batch) {
       images[0].width = 12;
@@ -114,7 +138,7 @@ function setup(responses) {
     await context.runQueue(job, job.pages, new AbortController().signal);
     return document.getElementById("log").text;
   }
-  return { context, run, job, calls, downloads };
+  return { context, run, job, calls, downloads, rules, updates, activeRules, connect };
 }
 
 async function checkPdf({ url, pdf }, count) {
@@ -137,10 +161,10 @@ async function checkPdf({ url, pdf }, count) {
 test("a persistent 404 is retried once and logged while both good images form a valid PDF", async () => {
   const { run, job, calls, downloads } = setup([200, 404, 404, 200]);
   const log = await run(["first", "missing", "last"]);
-  const missing = "https://example.test/missing";
+  const missing = base + "missing";
   assert.deepEqual(calls, [
-    ["https://example.test/first", "default"], [missing, "default"],
-    [missing, "reload"], ["https://example.test/last", "default"]
+    [base + "first", "default"], [missing, "default"],
+    [missing, "reload"], [base + "last", "default"]
   ]);
   assert.ok(log.includes("Saved (2 images, 1 skipped: HTTP 404)"));
   assert.ok(log.includes(missing));
@@ -189,7 +213,7 @@ test("cancel during backoff sends no retry", async () => {
   const { context, calls } = setup([404]);
   const controller = new AbortController();
   context.setTimeout = () => { queueMicrotask(() => controller.abort()); };
-  await assert.rejects(context.request("FETCH_IMAGE", "https://example.test/a", controller.signal),
+  await assert.rejects(context.request("FETCH_IMAGE", base + "a", controller.signal, source),
     { name: "AbortError" });
   assert.equal(calls.length, 1);
 });
@@ -215,7 +239,7 @@ test("scanner selects the largest srcset and keeps unknown widths until decoding
     image({ src: "icon.png", width: "24" }),
     image({ "data-src": "large.jpg", src: "shim.png", width: "1" })
   ];
-  const url = "https://example.test/gallery/";
+  const url = base + "gallery/";
   context.location = { href: url };
   Object.assign(context.document, { title: "Album", baseURI: url, querySelectorAll: () => nodes });
   const items = context.scanPage(url).images.filter(item => context.meetsWidth(item, 300));
@@ -225,7 +249,7 @@ test("scanner selects the largest srcset and keeps unknown widths until decoding
 
 function scanGallery(entries, ignoreUi) {
   const { context } = setup([]);
-  const url = "https://example.test/gallery/";
+  const url = base + "gallery/";
   const nodes = entries.map(({ src, rendered = 500, container, alt }) => ({
     localName: "img", currentSrc: new URL(src, url).href, naturalWidth: 500, naturalHeight: 750,
     getAttribute: key => ({ src, alt })[key],
@@ -287,7 +311,7 @@ test("batch HTML has no rendered size and ignores the live Gallery checkbox", ()
       return { title: "Album", querySelector: () => null, querySelectorAll: () => [image] };
     }
   };
-  const result = context.scanPage("https://example.test/", null, "<img>", true);
+  const result = context.scanPage(base, null, "<img>", true);
   assert.equal(result.images[0].filename, "profile.jpg");
   assert.equal(result.hiddenCount, 0);
 });
@@ -295,7 +319,7 @@ test("batch HTML has no rendered size and ignores the live Gallery checkbox", ()
 test("batch skips a repeated 404, omits a decoded pixel silently and saves the valid image", async () => {
   const { run, job, calls, downloads } = setup([200, 404, 404, 200]);
   const log = await run(["tiny", "broken", "good"], true);
-  const url = "https://example.test/broken";
+  const url = base + "broken";
   assert.deepEqual(calls.filter(call => call[0] === url), [[url, "default"], [url, "reload"]]);
   assert.ok(log.includes("Saved (1 image, 1 skipped: HTTP 404)"));
   assert.ok(log.includes(url));
@@ -307,7 +331,247 @@ test("batch skips a repeated 404, omits a decoded pixel silently and saves the v
 
 test("a missing HTML document is a failed page, never a skippable image", async () => {
   const { context, calls } = setup([404]);
-  await assert.rejects(context.fetchGallery("https://example.test/page", new AbortController().signal),
+  await assert.rejects(context.fetchGallery(base + "page", new AbortController().signal),
     /HTTP 404/);
-  assert.deepEqual(calls, [["https://example.test/page", "no-cache"]]);
+  assert.deepEqual(calls, [[base + "page", "no-cache"]]);
+});
+
+function inspectGallery({ state = {}, scripts = [], html = false, nodes = [] }) {
+  const { context } = setup([]);
+  const doc = {
+    title: "Collection", baseURI: source, scripts,
+    querySelector: () => null, querySelectorAll: () => nodes
+  };
+  context.location = { href: source };
+  context.window = state;
+  Object.assign(context.document, doc);
+  context.DOMParser = class { parseFromString() { return doc; } };
+  return context.scanPage(source, null, html ? "<html></html>" : null);
+}
+
+for (const key of ["__DATA__", "__NEXT_DATA__", "__INITIAL_STATE__", "__NUXT__"]) {
+  test(key + " selects one nested gallery and keeps DOM images separate", () => {
+    const state = {
+      avatars: ["people/1.png", "people/2.png", "people/3.png"],
+      props: { gallery: [{ url: "scans\\/a.jpg" }, { src: "/b.webp" },
+        { image: "c.avif" }, { link: base + "d.png?size=400" }, { link: "/b.webp" }] }
+    };
+    state.cycle = state;
+    let inspected = false;
+    Object.defineProperty(state, "computed", { enumerable: true, get() { inspected = true; } });
+    const nodes = ["hero.jpg", "avatar.jpg"].map(src => ({
+      localName: "img", getAttribute: key => key === "src" ? src : null,
+      getBoundingClientRect: () => ({ width: 500 }), closest: () => null
+    }));
+    const result = inspectGallery({ state: { [key]: state }, nodes });
+    assert.equal(inspected, false);
+    assert.equal(result.source, "embedded");
+    assert.deepEqual(Array.from(result.images, x => x.url),
+      ["scans/a.jpg", "b.webp", "c.avif", "d.png?size=400"].map(path => base + path));
+    assert.deepEqual(Array.from(result.domImages, x => x.filename), ["hero.jpg"]);
+  });
+}
+
+test("raw HTML parses inline JSON assignments without executing scripts or mixing image lists", () => {
+  const data = { meta: "a } ] string", props: { images: ["\\/a.jpg", "part/b.png"] } };
+  const scripts = [
+    { textContent: "window.other = { notJson: true }; window.__DATA__ = " +
+      JSON.stringify(data) + "; throw new Error('must stay inert');" },
+    { type: "application/json", textContent: '{"icons":["noise.png","more.png"]}' }
+  ];
+  const result = inspectGallery({ scripts, html: true });
+  assert.equal(result.source, "embedded");
+  assert.deepEqual(Array.from(result.images, x => x.url), [base + "a.jpg", base + "part/b.png"]);
+});
+
+test("raw JSON blocks handle escaped absolute URLs and reject unrelated lists", () => {
+  const block = JSON.stringify({ resources: [base + "a.jpg", "/b.png", "c.webp"] })
+    .replaceAll("/", "\\/");
+  const result = inspectGallery({ html: true, scripts: [{ type: "application/json", textContent: block }] });
+  assert.deepEqual(Array.from(result.images, x => x.url),
+    [base + "a.jpg", base + "b.png", base + "c.webp"]);
+  for (const entries of [["single.jpg"], ["/article/1", "/article/2"],
+    ["a.jpg", "a.jpg"], ["javascript:void(0)", "b.png"], ["profile.jpg", "avatar.png"]]) {
+    const gallery = inspectGallery({ state: { __DATA__: { links: entries } } });
+    assert.equal(gallery.source, "dom");
+    assert.equal(gallery.images.length, 0);
+  }
+});
+
+test("link discovery removes excess whitespace, count suffixes and duplicate fragments", () => {
+  const { context } = setup([]);
+  context.location = { href: source };
+  const nodes = [
+    ["/sets/10", " Album   10  (4) "], ["/sets/10#skip", "Duplicate"],
+    ["/sets/2", "Album 2 · 33 views"], ["/sets/1", "Album 1 [6]"], ["/info", "About"]
+  ].map(([href, textContent]) => ({ textContent, getAttribute: () => href }));
+  Object.assign(context.document, { title: "Series", baseURI: source, querySelectorAll: () => nodes });
+  const entries = context.scanPage(source, "/sets/").links;
+  assert.deepEqual(Array.from(entries, x => x.label), ["Album 10", "Album 2", "Album 1"]);
+  const sorted = direction => Array.from(context.orderQueue(entries, "", direction), x => x.label);
+  assert.deepEqual(sorted("asc"), ["Album 1", "Album 2", "Album 10"]);
+  assert.deepEqual(sorted("desc"), ["Album 10", "Album 2", "Album 1"]);
+  assert.deepEqual(sorted("added"), ["Album 10", "Album 2", "Album 1"]);
+});
+
+test("prefix counts use unique pages and preserve distinct hash routes", () => {
+  const { context } = setup([]);
+  const entries = ["sets/1", "sets/2", "sets/3", "sets/1#duplicate", "about", "blog/a/", "blog/b/",
+    "post/a", "posts/b", "#/views/1", "#/views/2"].map(path => ({ url: base + path }));
+  const groups = context.linkGroups(entries);
+  assert.deepEqual(Array.from(groups, x => [x.prefix, x.count]),
+    [["/sets/", 3], ["/blog/", 2], ["#/views/", 2]]);
+  assert.equal(context.orderQueue(entries, "/blog/", "added").length, 2);
+  assert.equal(context.orderQueue(entries, "/post/", "added").length, 1);
+});
+
+test("a trailing 404 retries once with a scoped Referer, then saves the earlier image", async () => {
+  const { run, calls, activeRules, rules, updates, downloads } = setup([200, 404, 404]);
+  const log = await run(["good", "missing"]);
+  assert.equal(calls.length, 3);
+  assert.equal(activeRules.length, 3);
+  for (const rule of activeRules) {
+    assert.equal(rule.id, 9001);
+    assert.deepEqual([...rule.condition.initiatorDomains], ["local"]);
+    assert.deepEqual([...rule.condition.resourceTypes], ["xmlhttprequest", "image"]);
+    assert.equal(rule.condition.urlFilter, "|" + base);
+    assert.equal(rule.action.requestHeaders[0].header, "Referer");
+    assert.equal(rule.action.requestHeaders[0].operation, "set");
+    assert.equal(rule.action.requestHeaders[0].value, base);
+  }
+  assert.equal(rules.size, 0);
+  assert.deepEqual([...updates.at(-1).removeRuleIds], [9001]);
+  assert.ok(log.includes(base + "missing"));
+  assert.ok(log.includes("Saved (1 image, 1 skipped: HTTP 404)"));
+  await checkPdf(downloads[0], 1);
+});
+
+test("concurrent sources cannot cross-contaminate each other or an HTML request", async () => {
+  const { context, activeRules, rules } = setup([200, 200, 403]);
+  const other = "https://" + randomUUID() + "/";
+  const signal = new AbortController().signal;
+  const image = base + "art.jpg";
+  await Promise.all([
+    context.request("FETCH_IMAGE", image, signal, source),
+    context.request("FETCH_IMAGE", image, signal, other + "view?item=x"),
+    assert.rejects(context.request("FETCH_HTML", source, signal), /HTTP 403/)
+  ]);
+  assert.deepEqual(activeRules.map(x => x?.action.requestHeaders[0].value), [base, other, undefined]);
+  assert.equal(rules.size, 0);
+});
+
+test("worker tears down its session rule on cancellation and network exceptions", async () => {
+  const { context, rules } = setup([]);
+  const controller = new AbortController();
+  context.fetch = async (_url, options) => {
+    assert.ok(rules.has(9001));
+    controller.abort();
+    options.signal.throwIfAborted();
+  };
+  await assert.rejects(context.request("FETCH_IMAGE", base + "x", controller.signal, source),
+    { name: "AbortError" });
+  assert.equal(rules.size, 0);
+  context.fetch = async () => { throw new Error("offline"); };
+  await assert.rejects(context.request("FETCH_IMAGE", base + "y", new AbortController().signal, source),
+    /offline/);
+  assert.equal(rules.size, 0);
+});
+
+test("a group count excludes the directory and range changes preserve other groups", () => {
+  const { context } = setup([]);
+  const entries = ["sets/", "sets/1", "sets/2", "other/3"].map(path => ({ url: base + path }));
+  const [group] = context.linkGroups(entries);
+  const visible = context.orderQueue(entries, group.prefix, "added");
+  assert.equal(group.count, 2);
+  assert.equal(visible.length, 2);
+  const selected = new Set(entries.map(item => item.url));
+  const rows = visible.map((item, i) => ({ item, index: i + 1 }));
+  context.updateVisibleSelection(selected, rows, context.parseRange("2", rows.length));
+  assert.deepEqual([...selected], [base + "sets/", base + "sets/2", base + "other/3"]);
+});
+
+function temporaryTab() {
+  const { context, connect } = setup([]);
+  const messages = [], removed = [], created = [];
+  let input, disconnect, timeout;
+  const port = {
+    name: "render-page",
+    sender: { id: "local", url: context.chrome.runtime.getURL("sidepanel.html") },
+    postMessage: message => messages.push(message),
+    onMessage: { addListener(fn) { input = fn; } },
+    onDisconnect: { addListener(fn) { disconnect = fn; } }
+  };
+  context.setTimeout = fn => { timeout = fn; };
+  context.chrome.tabs.create = async options => {
+    created.push(options);
+    return { id: 34 };
+  };
+  context.chrome.tabs.remove = async id => { removed.push(id); };
+  connect(port);
+  return { input, disconnect, expire: () => timeout(), created, removed, messages };
+}
+
+for (const reason of ["close", "disconnect", "timeout"]) {
+  test("temporary tab removed on " + reason + " even if cancellation races tab creation", async () => {
+    const tab = temporaryTab();
+    tab.input({ type: "OPEN", url: source, windowId: 7 });
+    if (reason === "disconnect") tab.disconnect();
+    else if (reason === "close") tab.input({ type: "CLOSE" });
+    else {
+      await new Promise(resolve => setImmediate(resolve));
+      tab.expire();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(tab.created.length, 1);
+    assert.equal(tab.created[0].active, false);
+    assert.equal(tab.created[0].windowId, 7);
+    assert.deepEqual(tab.removed, [34]);
+    if (reason === "timeout") assert.match(tab.messages.at(-1).error, /timed out/);
+    else if (reason === "close") assert.equal(tab.messages.at(-1).closed, true);
+    else assert.equal(tab.messages.length, 0);
+  });
+}
+
+test("rendering runs once after decoding only a spacer, and respects opt-out", async () => {
+  for (const enabled of [true, false]) {
+    const { context, job, downloads, calls } = setup([200, 200]);
+    const page = { index: 1, label: "Entry", url: source };
+    Object.assign(job, { batch: true, pages: [page], size: 1, fallback: enabled });
+    const tiny = { url: base + "tiny" };
+    let opens = 0;
+    context.fetchGallery = async () => ({ title: "Shell", images: [tiny] });
+    context.renderGallery = async () => {
+      opens++;
+      return { title: "Art", images: [tiny, { url: base + "good" }] };
+    };
+    await context.runQueue(job, [page], new AbortController().signal);
+    assert.equal(opens, Number(enabled));
+    assert.equal(calls.filter(([url]) => url === tiny.url).length, 1);
+    assert.equal(downloads.length, Number(enabled));
+    if (enabled) await checkPdf(downloads[0], 1);
+  }
+});
+
+test("JSON.parse wrappers stay inert and extensionless image paths keep their order", () => {
+  const payload = JSON.stringify({ pages: [{ url: "/image/2" }, { url: "/image/1" }] });
+  const scripts = [{ textContent: "window.__DATA__ = JSON.parse(" + JSON.stringify(payload) + ");" }];
+  const result = inspectGallery({ html: true, scripts });
+  assert.deepEqual(Array.from(result.images, x => x.url), [base + "image/2", base + "image/1"]);
+});
+
+test("closing the side panel interrupts a pending fetch and retires its Referer rule", async () => {
+  const { context, rules } = setup([]);
+  const { runtime } = context.chrome;
+  const original = runtime.connect;
+  let lifetime;
+  runtime.connect = options => (lifetime = original(options));
+  context.fetch = async (_url, { signal }) => {
+    assert.ok(rules.has(9001));
+    lifetime.disconnect();
+    assert.ok(signal.aborted);
+    signal.throwIfAborted();
+  };
+  await assert.rejects(context.request("FETCH_IMAGE", base + "photo", new AbortController().signal, source),
+    /aborted/i);
+  assert.equal(rules.size, 0);
 });
