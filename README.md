@@ -1,78 +1,132 @@
-# Web Gallery to PDF
+<p align="center">
+  <img src="icons/icon128.png" width="64" height="64" alt="">
+</p>
 
-**[Download Latest Release](../../releases/latest)**
+<h1 align="center">Web Gallery to PDF</h1>
 
-Under **Assets**, download `web-gallery-to-pdf-v1.2.1.zip`. Choose the release asset for installation. **Code → Download ZIP** and the **Source code** links contain repository snapshots.
+<p align="center">Save a gallery as one PDF or turn an archive into a numbered set of PDFs, right in your browser.</p>
 
-Export a gallery as one PDF or select items on an index page to save one PDF per linked page. Use it for illustrated guides, portfolios and public-domain archives. This Manifest V3 extension runs in the side panel of Chrome, Edge and Brave. It needs no external libraries, build step or PDF service.
+<p align="center">
+  <a href="https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest"><img src="https://img.shields.io/github/v/release/MohamedAyman-Navigator/web-gallery-to-pdf" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Manifest-V3-2563EB" alt="Manifest V3">
+  <img src="https://img.shields.io/badge/Zero_Dependencies-087F70" alt="Zero dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-6842BC" alt="MIT License"></a>
+</p>
 
-## Install in four steps
+<p align="center">
+  <strong><a href="https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest">Download Latest Release (v1.2.1)</a></strong><br>
+  Under <strong>Assets</strong>, choose <code>web-gallery-to-pdf-v1.2.1.zip</code>. <strong>Code → Download ZIP</strong> gives you the source tree.
+</p>
 
-1. Extract the release ZIP to a permanent folder. You should see `manifest.json` directly inside it.
+## Screenshots
+
+**Single gallery** · Select five views of Saturn on [Wikimedia Commons](https://commons.wikimedia.org/wiki/Commons:Featured_pictures/Astronomy#Saturn). The panel shows estimated resolutions and reports 100 hidden images.
+
+![Saturn gallery beside the Side Panel with images 89–93 checked and the small-image filter enabled](docs/preview-gallery.png)
+
+**Batch URL queue** · Filter 23 links from [NASA’s Astronomy Picture of the Day archive](https://science.nasa.gov/apod/archive/) to 15 articles, then enter `1-3, 5` to select four.
+
+![NASA archive beside Batch Queue with the article group selected, four pages checked and a two-second delay](docs/preview-collection.png)
+
+## Why use it?
+
+| Feature | What it does |
+| --- | --- |
+| Persistent Chrome Side Panel | Keep browsing or switch tabs during an export. Leave the panel open until it finishes. |
+| Three workflows | Save one gallery, let **Linked Collection** find related pages on an index, or build a **Batch URL Queue** by hand. |
+| Clean selections | The default filters skip small icons, avatars shrunk by CSS, comment images and graphics in hidden navigation menus. Minimum width starts at 300 px. |
+| Modern galleries | Find images in `srcset`, `<picture>`, lazy `data-src` and `data-original` attributes, and embedded JSON state. A temporary background tab can render queued pages that need JavaScript. |
+| Full-bleed PDFs | The JavaScript PDF 1.4 engine fits each page to its image without external libraries. Mix portraits and wide spreads without cropping or margins. |
+| Queue controls | Wait 1, 2 or 4 seconds between pages. Each image request gets a temporary `Referer` rule. **Cancel** stops the queue. **Retry Failed** preserves numbering and skips completed files. |
+
+After one retry, the exporter skips missing images (HTTP `404` or `410`) and logs their URLs in **Activity**. For HTTP `403`, `429` or `503`, it marks the page for retry, saves no partial PDF and continues with the queue.
+
+## Installation · Chrome, Edge and Brave
+
+1. Download the [release ZIP](https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest) and extract it to a permanent folder.
 2. Open `chrome://extensions/` in Chrome, `edge://extensions/` in Edge or `brave://extensions/` in Brave.
 3. Turn on **Developer mode**.
-4. Click **Load unpacked** and choose the folder containing `manifest.json`. Keep that folder in place. Moving or deleting it can prevent the extension from loading.
+4. Click **Load unpacked** and select the folder containing `manifest.json`.
 
-To update, replace the files in the installed folder and click **Reload** on the extension card.
+**Keep the extracted folder in place.** Moving or deleting it can stop the extension from loading.
 
-Click the extension icon and **leave the side panel open during export**. You can switch tabs. Closing the panel or its window ends the queue and clears its in-memory history.
+## Quick usage guide
 
-## Gallery
+### Single gallery
 
-Open a regular HTTP or HTTPS page. The idle panel follows the active tab. Choose **Rescan Page** after loading more content.
+1. Open a gallery and click the extension icon. Use **Rescan Page** after loading more images.
+2. Select images, check the order and choose **JPEG Quality**.
+3. Click **Export Gallery to PDF**. Leave **Ask where to save** checked to pick a location.
 
-### Export a linked collection
+### Linked collection
 
-On index pages, **Gallery** looks for at least three related links in a repeated list or grid. It checks the parent structure, shared URL path and numbered labels, leaving out headers, navigation, sidebars, comments and footers. It favors the main list over navigation and account links.
+1. Open an index in **Gallery**. On pages with repeated links and mostly thumbnails, the panel switches to **Linked collection** automatically.
+2. Review the checked items, use **Reverse Order** if needed and edit **Collection Name**.
+3. Click **Export Selected Items to PDF**. To select a cover image, use **Show page images instead**.
 
-With **Gallery** open, the panel can fetch and measure up to two previews when image sizes are uncertain. A strong collection with mostly thumbnails or only one or two full-size images opens as **Linked collection**. If the samples indicate a full gallery, the image list stays open. Use **Show page images instead** for the cover, or **Show linked items** to return to a detected collection.
+### Batch URL queue
 
-1. Review the checked items. The panel puts a descending numbered list in ascending order. Use **Reverse Order** to flip it.
-2. Use the checkboxes, **Select All**, **Clear** or **Range Filter**. For example, `1-10, 15` selects the first ten visible items and item 15.
-3. Edit **Collection Name** if needed. It starts with the main heading or a cleaned page title. Set the delay, minimum width and JPEG quality.
-4. Click **Export Selected Items to PDF**. Each selected item becomes a separate file under **Downloads → WebGalleryPDF → Collection Name**.
+1. In **Batch Queue**, paste one URL per line and click **Add URLs**, or choose **Scan Links from Page**.
+2. For scanned links, choose a group. Use **Range Filter** on the visible list. Set the collection name and delay.
+3. Click **Export Selected Pages** and follow each result in **Activity**.
 
-### Export page images
+Both collection workflows save one PDF per selected page under `Downloads/WebGalleryPDF/<Collection Name>/`. Select parts 4 and 12 to get `001 - Part 4.pdf` and `002 - Part 12.pdf`.
 
-Check the source badge. The scanner prefers one ordered list from embedded JSON or application state. If both sources are available, **Use DOM images** and **Use embedded data** let you compare them. Each source keeps its own selection.
+## Under the hood
 
-Choose the images and order, set JPEG quality and click **Export Gallery to PDF**. Turn off **Ask where to save** to use the downloads folder.
+- [`manifest.json`](manifest.json) registers the Manifest V3 service worker, toolbar action, Side Panel and permissions.
+- [`background.js`](background.js) fetches HTML and images. It converts image bytes to a binary string in 32 KiB chunks, then Base64-encodes it once for the panel.
+- [`sidepanel.html`](sidepanel.html) defines the image and link checklists, settings, progress bars and activity log.
+- [`sidepanel.js`](sidepanel.js) checks decoded widths and uses Canvas to convert images to JPEG on a white background. It clears image buffers and revokes Blob URLs between PDFs.
+- [`pdf-builder.js`](pdf-builder.js) embeds baseline JPEG bytes directly with `/DCTDecode`. Each `/MediaBox` is 612 pt wide with a proportional height. The writer counts bytes as it goes to record exact object offsets in `xref`.
 
-The DOM scanner checks image and picture elements, high-resolution `srcset` candidates, `data-src` and `data-original`. The embedded scanner looks for lists of at least two distinct images and resolves relative paths from the page origin. The two lists stay separate so page decoration is kept out of the embedded gallery.
+## Privacy & permissions
 
-**Ignore avatars & small UI images** is on by default. It hides DOM images rendered under 120 CSS pixels wide and common avatars, comment images and navigation graphics. To inspect all supported page images, uncheck the filter, choose the DOM source and set **Minimum Width** to 0. **Check sizes** measures uncertain dimensions before export.
+**Image processing and PDF creation are 100% local to your browser.** The extension uses zero analytics, zero telemetry and no external servers of its own.
 
-## Batch Queue
+It contacts source pages and image hosts, including when it measures previews. Requests can include browser-managed cookies where allowed. Temporary tabs run the site’s scripts and may appear in your browser history. Only export material you have permission to save.
 
-1. Paste one page URL per line and click **Add URLs**, or use **Scan Links from Page**. An optional substring such as `/albums/` limits the scan.
-2. The highlighted group contains the highest-scoring list. Choose **All** or another path chip to review other links. Common account and navigation paths stay unchecked on a fresh scan.
-3. Choose the order, then select items. Selection controls and export apply only to the visible list. Hidden groups retain their checkboxes.
-4. Set the collection name and export options, then click **Export Selected Pages**.
+| Permission | Why it’s needed |
+| --- | --- |
+| `activeTab` | Grants temporary access to the current tab when you invoke the extension. |
+| `scripting` | Runs the scanner in a page to read image metadata and links. |
+| `downloads` | Saves PDFs and checks whether each download finished. |
+| `sidePanel` | Keeps the controls and export queue available as you browse. |
+| `declarativeNetRequestWithHostAccess` | Sets the image `Referer` to the source origin only. The session rule applies to this extension and the destination origin, then clears on success, error or cancellation. |
+| `<all_urls>` | Allows automatic rescans on regular web pages and fetching queued pages and images across different hosts. |
 
-## How multi-page exports work
+## Verification & quality
 
-Both collection views save one PDF per selected page in display order. If you select items 4 and 12, the files might be `001 - Part 4.pdf` and `002 - Part 12.pdf`. Names use the cleaned link label, falling back to the page title for pasted or unlabeled URLs. The default delay is two seconds between pages.
+**v1.2.1 passed [41 unit tests](tests/export.test.cjs) and all 18 Playwright scenarios in Chromium.** Run `node --test` from the source tree for the unit tests. The end-to-end suite lives separately.
 
-Queued exports skip images in hidden sections, navigation menus and page-wide headers and footers. They keep photos in article headers. This also prevents hidden menu images from blocking the fallback on a page that needs JavaScript.
+- The **5 live sites** were Wikimedia Commons, Wikipedia, NASA APOD, the Library of Congress and Lorem Picsum.
+- **13 local stress tests** covered transparency, thumbnail detection, missing images, rate limits, cancellation, tab cleanup and a 50-page PDF.
 
-**Use background tab fallback for JS-rendered pages** is checked by default. The queue reads each page's HTML and embedded JSON first. If the page needs JavaScript or no usable images remain, the extension opens one inactive tab, waits for rendering, scans again and closes it before downloading the images. The page runs its normal scripts in this tab and may appear in browser history. Disable the option to use only the fetched HTML.
+The run produced **30 PDFs with 172 pages**. Checks included every cross-reference offset, JPEG stream and page aspect ratio.
 
-**Activity** reports progress, saved files, missing URLs and errors. **Cancel** stops the current work and closes a temporary tab. **Retry Failed** keeps original file numbers and leaves completed files alone.
+## Troubleshooting
 
-## Images and troubleshooting
+<details>
+<summary>No images met minimum width</summary>
 
-- **Image size and format** — Both modes check decoded width against **Minimum Width**, which defaults to 300 pixels. Smaller images are omitted. When every decoded image is too small, the panel reports the largest width it found. Lower the minimum or check for full-size images on the linked pages. JPEG, PNG, WebP, AVIF and other browser-decodable images are converted to JPEG on white. Each PDF page is 612 points wide and fills the proportional height without margins.
-- **Missing files** — An image returning HTTP 404 or 410 gets one fresh retry. If still missing, its URL appears in Activity and the other images stay in order. A page with no usable images produces no PDF.
-- **Access errors** — HTTP 403, 429 or 503 stops that page for **Retry Failed**. Other pages continue. Confirm normal access, wait or increase the delay if rate-limited.
-- **Slow or interactive viewers** — The fallback has a time limit. If a page requires scrolling or interaction, open it in Gallery, reveal the images and rescan. CSS backgrounds, embedded frames, canvas drawings and page-local blob URLs are outside the scanner's scope.
-- **Large exports** — Try Medium or Compact JPEG quality. Images are processed sequentially, and PDF data is released between pages.
+Check the largest width reported in **Activity**. Lower **Minimum Width (px)** to that value or below. If the page contains thumbnails, choose **Show linked items** to look for full-size images on the linked pages.
 
-## Privacy and permissions
+</details>
 
-Website access lets the extension inspect the active tab, measure image samples during scanning and fetch selected pages and images across origins. Requests include browser-managed session cookies where allowed. For each image request a temporary session rule sets the `Referer` header to the source page's origin with a trailing slash. Its scope is limited to this extension and the destination origin. The rule excludes the source path, query and fragment and is removed after the request, including cancellation and errors.
+<details>
+<summary>Side Panel didn’t open after upgrading</summary>
 
-Only image and link metadata is returned from the scanner. The extension assembles PDFs locally and has no analytics or persistent browsing history of its own. Export only material you have permission to save.
+Confirm the new files are in the folder you originally loaded. Open your browser’s extensions page, click **Reload** on the extension card, refresh the gallery and click the toolbar icon again.
+
+</details>
+
+<details>
+<summary>Rate-limited (HTTP 403/429) on large queues</summary>
+
+Open the affected page to confirm you have access. Wait for the site to accept requests again, then click **Retry Failed**. For the next queue, set **Delay between pages** to **4 seconds**.
+
+</details>
 
 ## License
 
-[MIT](LICENSE) © 2026 Mohamed Ayman
+[MIT License](LICENSE) © 2026 Mohamed Ayman
