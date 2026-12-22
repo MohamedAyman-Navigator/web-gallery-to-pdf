@@ -4,7 +4,7 @@
 
 <h1 align="center">Web Gallery to PDF</h1>
 
-<p align="center">Save a gallery as one PDF or turn an archive into a numbered set of PDFs, right in your browser.</p>
+<p align="center">Save galleries, comics, multi-issue series and archives as full-bleed PDFs right in your browser.</p>
 
 <p align="center">
   <a href="https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest"><img src="https://img.shields.io/github/v/release/MohamedAyman-Navigator/web-gallery-to-pdf" alt="Latest release"></a>
@@ -28,15 +28,25 @@
 
 ![NASA archive beside Batch Queue with the article group selected, four pages checked and a two-second delay](docs/preview-collection.png)
 
+### Comics & multi-issue series
+
+**One PDF per issue** · On the [*Secret Wars* (2015–2016) chapters page](https://batcave.biz/24958-secret-wars-2015-2016.html#chapters), **Gallery** automatically switches to **Linked collection**. The 13 entries include individual issues and collected editions. Select the ones you want and click **Export Selected Items to PDF**. If issue #1 is the first checked item, its file is `001 - Secret Wars Issue #1.pdf`.
+
+![Secret Wars chapters beside Linked collection, with all 13 entries checked and issue 0 first](docs/preview-comics-series.png)
+
+**Single issue** · Open an issue to see its full-size images in **Gallery**. In this example, the reader lists 48 pages for issue #1 and the panel detects 49 candidate images. Review the list, then click **Export Gallery to PDF** to save the selected pages as one full-bleed PDF.
+
+![Secret Wars issue 1 beside Gallery, showing 49 selected images from embedded data and the first two page resolutions](docs/preview-comics-reader.png)
+
 ## Why use it?
 
 | Feature | What it does |
 | --- | --- |
 | Persistent Chrome Side Panel | Keep browsing or switch tabs during an export. Leave the panel open until it finishes. |
-| Three workflows | Save one gallery, let **Linked Collection** find related pages on an index, or build a **Batch URL Queue** by hand. |
+| Three workflows | Use **Gallery** for portfolios, comic books and webcomics. **Linked collection** detects chapter and issue links automatically. Paste URLs into **Batch Queue** to build your own list. |
 | Clean selections | The default filters skip small icons, avatars shrunk by CSS, comment images and graphics in hidden navigation menus. Minimum width starts at 300 px. |
 | Modern galleries | Find images in `srcset`, `<picture>`, lazy `data-src` and `data-original` attributes, and embedded JSON state. A temporary background tab can render queued pages that need JavaScript. |
-| Full-bleed PDFs | The JavaScript PDF 1.4 engine fits each page to its image without external libraries. Mix portraits and wide spreads without cropping or margins. |
+| Full-bleed PDFs | The built-in JavaScript PDF 1.4 engine fits each page to its image. Portrait pages and double-page spreads keep their proportions without cropping or margins. |
 | Queue controls | Wait 1, 2 or 4 seconds between pages. Each image request gets a temporary `Referer` rule. **Cancel** stops the queue. **Retry Failed** preserves numbering and skips completed files. |
 
 After one retry, the exporter skips missing images (HTTP `404` or `410`) and logs their URLs in **Activity**. For HTTP `403`, `429` or `503`, it marks the page for retry, saves no partial PDF and continues with the queue.
@@ -52,16 +62,16 @@ After one retry, the exporter skips missing images (HTTP `404` or `410`) and log
 
 ## Quick usage guide
 
-### Single gallery
+### Single gallery or comic issue
 
-1. Open a gallery and click the extension icon. Use **Rescan Page** after loading more images.
-2. Select images, check the order and choose **JPEG Quality**.
+1. Open a gallery, portfolio, comic issue or webcomic chapter and click the extension icon.
+2. Use **Rescan Page** after loading more images. Select the pages, check their order and choose **JPEG Quality**.
 3. Click **Export Gallery to PDF**. Leave **Ask where to save** checked to pick a location.
 
-### Linked collection
+### Linked collection or multi-issue series
 
-1. Open an index in **Gallery**. On pages with repeated links and mostly thumbnails, the panel switches to **Linked collection** automatically.
-2. Review the checked items, use **Reverse Order** if needed and edit **Collection Name**.
+1. Open an archive or series index. **Gallery** switches to **Linked collection** when it finds repeated chapter or issue links and mostly thumbnails.
+2. Select the issues or archive entries you want, use **Reverse Order** if needed and set **Collection Name**.
 3. Click **Export Selected Items to PDF**. To select a cover image, use **Show page images instead**.
 
 ### Batch URL queue
