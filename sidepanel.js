@@ -4,7 +4,7 @@
  * Runs unchanged in the tab's MAIN world or against an inert copy of a queued
  * page. Keep all DOM helpers local so injection needs no page-side libraries.
  */
-function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, renderedBatch = false) {
+function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, renderedBatch = false, scope = {}) {
   const live = html === null;
   if (live && location.href !== pageUrl) return null;
   const doc = live ? document : new DOMParser().parseFromString(html, "text/html");
@@ -34,6 +34,21 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
   const title = clean(doc.title) || clean(doc.querySelector("h1")?.textContent) ||
     new URL(pageUrl).hostname;
   const found = new Map();
+
+  // A CSS scope applies to both live and parsed documents. Test ancestors
+  // without mutating a site's DOM. Invalid selectors are ignored individually.
+  function validSelector(raw) {
+    if (!raw?.trim()) return "";
+    try {
+      doc.querySelector(raw);
+      return raw.trim();
+    } catch {
+      return "";
+    }
+  }
+  const include = validSelector(scope.includeSelector);
+  const exclude = validSelector(scope.excludeSelector);
+  const allowed = el => (!include || !!el.closest(include)) && (!exclude || !el.closest(exclude));
 
   const excluded = [
     "header", "nav", "footer", "aside", ".header", ".footer", ".navbar", "#header", "#footer",
@@ -104,7 +119,7 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
     const boilerplate = /(?:^|\/)(?:users?|profiles?|characters?|tags?|category|categories|folders?|login|logout|register|search|account|settings|sign-in|sign-up)(?:\/|$)/i;
 
     for (const anchor of doc.querySelectorAll("a[href]")) {
-      if (anchor.closest?.(excluded)) continue;
+      if (anchor.closest?.(excluded) || !allowed(anchor)) continue;
       const url = resolve(anchor.getAttribute("href"));
       if (!url || url === current || !url.toLowerCase().includes(needle)) continue;
       const parsed = new URL(url);
@@ -390,6 +405,7 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
     const picture = node.localName === "picture";
     if (!picture && node.closest("picture")) continue;
     const img = picture ? node.querySelector("img") || node : node;
+    if (!allowed(img)) continue;
     if (queued) {
       // Check each occurrence before deduplication. Article headers may
       // contain the main photograph, even if a menu uses the same URL.
@@ -462,7 +478,8 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
     }
   }
   const dom = [...found.values()];
-  const embedded = embeddedGallery();
+  // Embedded lists have no DOM ancestry and cannot honor a CSS scope.
+  const embedded = include || exclude ? [] : embeddedGallery();
   const shell = !embedded.length && !!doc.scripts?.length && !contentImages;
   return {
     title, collectionTitle, collection, source: embedded.length ? "embedded" : "dom",
@@ -544,7 +561,7 @@ function safeName(raw, fallback, maxBytes) {
   const clean = String(raw || "").normalize("NFC")
     .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
     .replace(/\.{2,}/g, " ").replace(/\s+/g, " ")
-    .replace(/^[. ]+|[. ]+$/g, "").replace(/\.pdf$/i, "");
+    .replace(/^[. ]+|[. ]+$/g, "").replace(/\.(?:pdf|cbz|zip)$/i, "").replace(/[. ]+$/g, "");
   const encoder = new TextEncoder();
   let name = "", bytes = 0;
   for (const character of clean) {
@@ -557,12 +574,44 @@ function safeName(raw, fallback, maxBytes) {
   return device.test(name) ? "_" + name : name;
 }
 
+function numberLabel(index, count, padding = 3) {
+  return String(index).padStart(Math.max(padding, String(count).length), "0");
+}
+
+function localDate(date = new Date()) {
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+}
+
+function renderFilename(template, values, limit = 102, fallback = "Gallery") {
+  // Replace tokens in one pass. A label containing braces cannot expand a
+  // second token, and neither user text nor source metadata can add a path.
+  const result = template.replace(/\{(index|title|collection|domain|date)\}/g, (_, key) => values[key] ?? "");
+  return safeName(result, fallback, limit);
+}
+
+function fileExtension(job) {
+  return ["zip", "cbz"].includes(job.format) ? job.format : "pdf";
+}
+
+function folderHint(job) {
+  if (/\{(index|title|collection|domain|date)\}/.test(job.subfolder)) return "under Downloads using your folder template";
+  return "in " + safeName(job.subfolder, "WebGalleryPDF", 48) + " under Downloads";
+}
+
 function pdfPath(job, page, title) {
-  if (!job.batch) return safeName(title, "Gallery", 176) + ".pdf";
-  const folder = safeName(job.collection, "Collection", 70);
-  const name = safeName(page.label || title, "Gallery", 96);
-  const index = String(page.index).padStart(Math.max(3, String(job.size).length), "0");
-  return `WebGalleryPDF/${folder}/${index} - ${name}.pdf`;
+  const folder = safeName(job.collection || job.title, "Collection", 70);
+  const index = numberLabel(page.index, job.size, job.padding);
+  const merged = job.batch && job.merge;
+  const label = merged ? folder : safeName(page.label || title, "Gallery", job.batch ? 96 : 176);
+  const domain = page.url ? new URL(page.url).hostname : job.domain;
+  const values = { index, title: label, collection: folder, domain, date: job.date || localDate() };
+  const prefix = renderFilename(job.subfolder || "WebGalleryPDF", values, 48, "WebGalleryPDF");
+  const template = merged ? job.mergedTemplate || "{collection}" : job.batch ?
+    job.filenameTemplate || "{index} - {title}" : job.galleryTemplate || "{title}";
+  const name = renderFilename(template, values, job.batch ? 102 : 176);
+  const file = name + "." + fileExtension(job);
+  if (!job.batch) return job.useSubfolder ? prefix + "/" + file : file;
+  return merged ? `${prefix}/${file}` : `${prefix}/${folder}/${file}`;
 }
 
 function wait(ms, signal) {
@@ -632,27 +681,61 @@ async function loadImage(item, signal, sourcePageUrl) {
   return image;
 }
 
-async function makeJpeg(item, job, signal, sourcePageUrl) {
+function passesDimensions(image, options) {
+  const { width, height } = image;
+  if (!meetsWidth(image, options.minimum || 0)) return false;
+  // Lazy HTML may report an unrelated placeholder height. Only hide it
+  // early if measured, and always enforce all filters again after decoding.
+  if (image.exact === false) return true;
+  if (height && height < options.minHeight) return false;
+  return !options.filterBanners || !width || !height || (width <= height * 4.5 && height <= width * 5);
+}
+
+function imageSlices(width, height, options = {}) {
+  const split = options.splitSpreads && width > height * 1.2;
+  const half = split ? width / 2 : width;
+  const cap = options.maxImageWidth || half;
+  const outWidth = Math.max(1, Math.floor(Math.min(half, cap)));
+  const outHeight = Math.max(1, Math.round(height * outWidth / half));
+  const left = { x: 0, sourceWidth: half, width: outWidth, height: outHeight };
+  if (!split) return [left];
+  // A fractional source rectangle shares an odd centre pixel between halves.
+  const right = { ...left, x: half };
+  return options.readingDirection === "R2L" ? [right, left] : [left, right];
+}
+
+async function makeJpegs(item, job, signal, sourcePageUrl) {
   const image = await loadImage(item, signal, sourcePageUrl);
-  let canvas;
+  const pages = [];
   try {
-    // HTML dimensions may describe the layout or a placeholder. Use the
-    // decoded image in both modes, before allocating a canvas or JPEG bytes.
-    const { naturalWidth: width, naturalHeight: height } = image;
-    if (width < job.minimum) return null;
-    canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d", { alpha: false });
-    if (!context) throw new Error("The browser could not allocate an image canvas.");
-    context.fillStyle = "#FFFFFF";
-    context.fillRect(0, 0, width, height);
-    context.drawImage(image, 0, 0);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", job.quality));
-    if (blob?.type !== "image/jpeg") throw new Error("JPEG conversion failed.");
-    return { width, height, bytes: new Uint8Array(await blob.arrayBuffer()) };
+    if (!passesDimensions(item, job)) return pages;
+    for (const { x, sourceWidth, width, height } of imageSlices(item.width, item.height, job)) {
+      signal.throwIfAborted();
+      const canvas = document.createElement("canvas");
+      try {
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d", { alpha: false });
+        if (!context) throw new Error("The browser could not allocate an image canvas.");
+        context.fillStyle = job.backgroundColor || "#FFFFFF";
+        context.fillRect(0, 0, width, height);
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = "high";
+        context.drawImage(image, x, 0, sourceWidth, item.height, 0, 0, width, height);
+        const bytes = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", job.quality));
+        signal.throwIfAborted();
+        if (bytes?.type !== "image/jpeg" || !bytes.size) throw new Error("JPEG conversion failed.");
+        const page = { bytes, width, height };
+        // Retain compressed Blobs, never decoded pixels or a queue of byte
+        // arrays. Only an archive needs to read each JPEG for its checksum.
+        if (fileExtension(job) !== "pdf") page.crc32 = crc32(new Uint8Array(await bytes.arrayBuffer()));
+        pages.push(page);
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    }
+    return pages;
   } finally {
-    if (canvas) canvas.width = canvas.height = 0;
     image.removeAttribute("src");
   }
 }
@@ -681,17 +764,95 @@ function downloadResult(id) {
   });
 }
 
-async function savePdf(pages, filename, saveAs) {
-  const url = URL.createObjectURL(buildPdfFromJpegs(pages));
-  pages.length = 0;
+function makeOutput(job, items) {
+  const format = fileExtension(job);
+  if (format === "pdf") {
+    const pages = [], outlines = [];
+    for (const item of items) {
+      if (job.merge) outlines.push({ title: item.title, pageIndex: pages.length });
+      for (const page of item.pages) pages.push(page);
+    }
+    return buildPdfFromJpegs(pages, { ...job, outlines });
+  }
+  const entries = [];
+  for (const item of items) {
+    const dir = job.merge ? numberLabel(item.index, job.size, job.padding) + " - " +
+      safeName(item.title, "Gallery", 96) + "/" : "";
+    item.pages.forEach(({ bytes, crc32 }, i) => {
+      const name = dir + numberLabel(i + 1, item.pages.length, job.padding) + ".jpg";
+      entries.push({ name, bytes, crc32 });
+    });
+  }
+  return buildZip(entries, format === "cbz" ? "application/vnd.comicbook+zip" : "application/zip");
+}
+
+async function saveOutput(job, items, page, signal) {
+  signal.throwIfAborted();
+  const filename = pdfPath(job, page, items[0].title);
+  const url = URL.createObjectURL(makeOutput(job, items));
   let id;
   try {
-    id = await chrome.downloads.download({ url, filename, saveAs });
+    for (const item of items) item.pages.length = 0;
+    signal.throwIfAborted();
+    id = await chrome.downloads.download({ url, filename, saveAs: !!job.saveAs });
   } finally {
-    // The browser now holds its own reference, or the request failed.
     URL.revokeObjectURL(url);
   }
   return downloadResult(id);
+}
+
+const DEFAULT_SETTINGS = Object.freeze({
+  theme: "dark", accent: "teal", view: "list",
+  format: "pdf", merge: false, quality: 0.92, minWidth: 300, minHeight: 0,
+  pageSize: "native", marginPt: 0, backgroundColor: "#FFFFFF", pageLayout: "OneColumn",
+  readingDirection: "L2R", maxImageWidth: 0, splitSpreads: false,
+  ignoreUi: true, filterBanners: true, fallback: true, saveAs: true, delay: 2,
+  includeSelector: "", excludeSelector: "",
+  subfolder: "WebGalleryPDF", useSubfolder: false, padding: 3,
+  galleryTemplate: "{title}", filenameTemplate: "{index} - {title}", mergedTemplate: "{collection}"
+});
+const settingChoices = {
+  theme: ["dark", "oled", "light", "system", "comic"], accent: ["teal", "crimson", "amber", "indigo"],
+  format: ["pdf", "cbz", "zip"], view: ["list", "thumbnails"],
+  quality: [0.92, 0.8, 0.65], pageSize: ["native", "a4", "letter"], marginPt: [0, 18, 36],
+  pageLayout: ["SinglePage", "OneColumn", "TwoPageRight", "TwoPageLeft"], readingDirection: ["L2R", "R2L"],
+  maxImageWidth: [0, 1800, 1400, 1000], delay: [1, 2, 4], padding: [2, 3, 4]
+};
+
+function cleanSettings(raw = {}) {
+  const result = { ...DEFAULT_SETTINGS };
+  for (const [key, initial] of Object.entries(DEFAULT_SETTINGS)) {
+    const value = raw?.[key];
+    if (typeof value !== typeof initial) continue;
+    if (settingChoices[key] && !settingChoices[key].includes(value)) continue;
+    if (key === "backgroundColor" && !/^#[0-9a-f]{6}$/i.test(value)) continue;
+    if (key === "minWidth" || key === "minHeight") {
+      if (Number.isFinite(value)) result[key] = Math.max(0, Math.min(65535, Math.round(value)));
+    } else {
+      result[key] = typeof value === "string" ? value.slice(0, 512) : value;
+    }
+  }
+  return result;
+}
+
+function resolveSettings(globalSettings, presets, host) {
+  const site = !!host && Object.hasOwn(presets, host);
+  return { site, values: cleanSettings(site ? { ...globalSettings, ...presets[host] } : globalSettings) };
+}
+
+function resetPreferences(presets, host) {
+  const others = { ...presets };
+  if (host) delete others[host];
+  return { globalSettings: { ...DEFAULT_SETTINGS }, sitePresets: others };
+}
+
+let settings = { ...DEFAULT_SETTINGS };
+let globalSettings = { ...DEFAULT_SETTINGS };
+let sitePresets = {};
+let activeHost = "";
+
+function selectorScope(source) {
+  return { includeSelector: source.includeSelector, excludeSelector: source.excludeSelector };
 }
 
 const $ = id => document.getElementById(id);
@@ -699,7 +860,7 @@ const newList = () => ({ items: [], selected: new Set(), reverse: false });
 const state = {
   mode: "gallery", gallery: newList(), linked: newList(), batch: newList(),
   source: null, sources: {}, job: null, controller: null, measuring: false,
-  scanning: false, linking: false
+  scanning: true, linking: false
 };
 
 function minimumWidth() {
@@ -733,11 +894,11 @@ function currentList() {
   return isLinked() ? state.linked : state[state.mode];
 }
 
-function imageEvidence(items, minimum) {
+function imageEvidence(items, minimum, options = {}) {
   let small = 0, full = 0;
   for (const item of items) {
     if (!item.width) continue;
-    if (item.width < minimum) small++;
+    if (!passesDimensions(item, { ...options, minimum })) small++;
     else full++;
   }
   // Unknown sizes never count as measured full-size pages. Two matching
@@ -746,9 +907,9 @@ function imageEvidence(items, minimum) {
   return { full, small, isGallery: small <= full && (full >= 3 || sampled) };
 }
 
-function galleryChoice(sources, collection, minimum) {
-  const embedded = imageEvidence(sources.embedded?.items || [], minimum);
-  const dom = imageEvidence(sources.dom.items, minimum);
+function galleryChoice(sources, collection, minimum, options = {}) {
+  const embedded = imageEvidence(sources.embedded?.items || [], minimum, options);
+  const dom = imageEvidence(sources.dom.items, minimum, options);
   const preferDom = dom.isGallery || (dom.full > 0 && embedded.small > embedded.full);
   const kind = sources.embedded && (embedded.isGallery || !preferDom) ? "embedded" : "dom";
   const linked = collection?.strong && !embedded.isGallery && !dom.isGallery;
@@ -758,7 +919,7 @@ function galleryChoice(sources, collection, minimum) {
 function updateGalleryChoice() {
   const source = state.source;
   if (!source) return;
-  const choice = galleryChoice(state.sources, source.collection, minimumWidth());
+  const choice = galleryChoice(state.sources, source.collection, minimumWidth(), settings);
   source.kind = state.sources[source.preference]?.items.length ? source.preference : choice.kind;
   state.gallery = state.sources[source.kind];
   source.view = source.collection?.strong && source.viewPreference ?
@@ -800,12 +961,11 @@ function queueRows(list, order) {
 function listing() {
   const list = currentList();
   const batch = state.mode === "batch";
-  const minimum = minimumWidth();
+  const filters = { ...settings, minimum: minimumWidth() };
   const entries = batch ? queueRows(list, $("batchOrder").value) :
-    isLinked() ? list.items.slice() : list.items.filter(item => meetsWidth(item, minimum));
-  if ((batch || isLinked()) && list.reverse) entries.reverse();
-  const rows = entries.map((item, i) => ({ item, index: i + 1 }));
-  return !batch && !isLinked() && list.reverse ? rows.reverse() : rows;
+    isLinked() ? list.items.slice() : list.items.filter(item => passesDimensions(item, filters));
+  if (list.reverse) entries.reverse();
+  return entries.map((item, i) => ({ item, index: i + 1 }));
 }
 
 function selectedPages(rows, selected) {
@@ -823,9 +983,11 @@ function captureJob() {
     images: rows.filter(({ item }) => list.selected.has(item.url)).map(entry => entry.item)
   }];
   return {
+    ...settings, merge: batch && settings.merge, domain: activeHost, date: localDate(),
     pages, batch, linked, size: pages.length, fallback: batch && $("fallback").checked,
     title: batch ? safeName($("collection").value, "Collection", 70) : state.source.title,
-    collection: $("collection").value, minimum: minimumWidth(), quality: Number($("quality").value),
+    collection: batch ? $("collection").value : state.source.collectionTitle || state.source.title,
+    minimum: minimumWidth(), quality: Number($("quality").value),
     saveAs: !batch && $("saveAs").checked, delay: Number($("delay").value) * 1000,
     saved: new Set(), failed: new Set()
   };
@@ -835,13 +997,13 @@ function failedPages(job) {
   return job.pages.filter(page => job.failed.has(page.index));
 }
 
-async function fetchGallery(url, signal) {
+async function fetchGallery(url, signal, scope) {
   const response = await request("FETCH_HTML", url, signal);
   const sourcePageUrl = response.url || url;
-  return { ...scanPage(sourcePageUrl, null, response.html), sourcePageUrl };
+  return { ...scanPage(sourcePageUrl, null, response.html, false, false, scope), sourcePageUrl };
 }
 
-async function scanRenderedTab(tabId, signal) {
+async function scanRenderedTab(tabId, signal, scope) {
   const deadline = Date.now() + 18000;
   let loadedAt = 0, previous = "", latest;
   while (Date.now() < deadline) {
@@ -851,7 +1013,7 @@ async function scanRenderedTab(tabId, signal) {
       signal.throwIfAborted();
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId }, world: "MAIN", func: scanPage,
-        args: [tab.url, null, null, false, true]
+        args: [tab.url, null, null, false, true, scope]
       });
       signal.throwIfAborted();
       const result = frame?.result;
@@ -875,7 +1037,7 @@ async function scanRenderedTab(tabId, signal) {
   throw new Error("Background tab timed out while loading.");
 }
 
-async function renderGallery(url, signal) {
+async function renderGallery(url, signal, scope) {
   signal.throwIfAborted();
   setPhase("Loading a temporary background tab…");
   const port = chrome.runtime.connect({ name: "render-page" });
@@ -908,7 +1070,7 @@ async function renderGallery(url, signal) {
     signal.throwIfAborted();
     if (id === null) throw new Error(error || "The background tab did not open.");
     return await Promise.race([
-      scanRenderedTab(id, signal),
+      scanRenderedTab(id, signal, scope),
       removed.then(() => {
         signal.throwIfAborted();
         throw new Error(error || "The background tab closed before the scan finished.");
@@ -928,12 +1090,13 @@ async function renderGallery(url, signal) {
 }
 
 async function exportPage(job, page, row, signal) {
-  let gallery = job.batch ? await fetchGallery(page.url, signal) :
+  const scope = selectorScope(job);
+  let gallery = job.batch ? await fetchGallery(page.url, signal, scope) :
     { title: page.label, images: page.images, sourcePageUrl: page.url };
   const pages = [];
   const attempted = new Set();
   let canRender = job.batch && job.fallback;
-  let largest = 0;
+  let largest = 0, tallest = 0;
   try {
     while (true) {
       row.name.textContent = page.label || gallery.title;
@@ -946,10 +1109,11 @@ async function exportPage(job, page, row, signal) {
         imageProgress(i, items.length);
         setPhase(`Processing image ${i + 1} of ${items.length}…`);
         try {
-          const jpeg = await makeJpeg(image, job, signal, sourceUrl);
+          const slices = await makeJpegs(image, job, signal, sourceUrl);
           signal.throwIfAborted();
           largest = Math.max(largest, image.width);
-          if (jpeg) pages.push(jpeg);
+          tallest = Math.max(tallest, image.height);
+          pages.push(...slices);
         } catch (error) {
           signal.throwIfAborted();
           if (!missingImage(error.status)) {
@@ -961,29 +1125,88 @@ async function exportPage(job, page, row, signal) {
       }
       if (pages.length || !canRender) break;
       canRender = false;
-      gallery = await renderGallery(page.url, signal);
+      gallery = await renderGallery(page.url, signal, scope);
       signal.throwIfAborted();
     }
 
     if (!pages.length) {
       if (largest) {
         const skipped = row.skipped.length ? ` No valid images remain. ${skipSummary(row)}.` : "";
-        throw new Error(minimumMessage(job.minimum, largest) + skipped);
+        const reason = largest < job.minimum ? minimumMessage(job.minimum, largest) :
+          tallest < job.minHeight ? "No images met the " + job.minHeight + "px minimum height (tallest found: " + tallest + "px)." :
+            "No images matched the size and banner filters. Review Customize → Filters.";
+        throw new Error(reason + skipped);
       }
       if (row.skipped.length) throw new Error(`No valid images remain. ${skipSummary(row)}.`);
       throw new Error("No image sources found on this page.");
     }
-    const count = pages.length;
-    const filename = pdfPath(job, page, gallery.title);
-    setPhase(job.saveAs ? "Choose where to save the PDF…" : "Saving PDF…");
-    const saved = await savePdf(pages, filename, job.saveAs);
-    return saved ? count : 0;
+    const item = { title: page.label || gallery.title || "Gallery", index: page.index, pages: pages.slice() };
+    const count = item.pages.length;
+    if (job.merge) {
+      job.parts.set(page.index, { ...item, row });
+      return count;
+    }
+    setPhase(job.saveAs ? "Choose where to save the file…" : "Saving " + fileExtension(job).toUpperCase() + "…");
+    return await saveOutput(job, [item], page, signal) ? count : 0;
   } finally {
     pages.length = 0;
   }
 }
 
+// One output means one commit point. Keep successful compressed parts for
+// Retry Failed, but never save a partial omnibus or retain a canceled job.
+async function saveMerged(job, signal) {
+  const items = job.pages.map(page => job.parts.get(page.index));
+  try {
+    if (items.some(item => !item)) throw new Error("The collection is incomplete.");
+    const total = items.reduce((sum, item) => sum + item.pages.length, 0);
+    setPhase(`Combining ${total} pages into one ${fileExtension(job).toUpperCase()}…`);
+    await wait(0, signal);
+    if (!await saveOutput(job, items, job.pages[0], signal)) throw new Error("Save canceled.");
+    for (const item of items) {
+      job.saved.add(item.index);
+      item.row.row.dataset.state = "saved";
+      item.row.badge.textContent = "Saved";
+    }
+    job.parts.clear();
+    updateJobStats(job);
+    return `Saved one ${fileExtension(job).toUpperCase()} · ${total} pages.`;
+  } catch (error) {
+    // runQueue marks all prepared parts as stopped on cancellation.
+    if (signal.aborted) throw error;
+    job.parts.clear();
+    for (const page of job.pages) job.failed.add(page.index);
+    for (const item of items) {
+      if (!item) continue;
+      item.row.row.dataset.state = "failed";
+      item.row.badge.textContent = "Unsaved";
+    }
+    updateJobStats(job);
+    throw error;
+  }
+}
+
 async function runQueue(job, queue, signal) {
+  if (!job.merge) return processQueue(job, queue, signal);
+  job.parts ||= new Map();
+  try {
+    await processQueue(job, queue, signal);
+    if (job.failed.size) return "No merged file saved. Retry failed items to finish the collection.";
+    return await saveMerged(job, signal);
+  } finally {
+    if (signal.aborted) {
+      for (const item of job.parts.values()) {
+        item.row.badge.textContent = "Stopped";
+        item.row.row.dataset.state = "stopped";
+      }
+      job.parts.clear();
+      job.failed.clear();
+      updateJobStats(job);
+    }
+  }
+}
+
+async function processQueue(job, queue, signal) {
   for (const [i, page] of queue.entries()) {
     signal.throwIfAborted();
     const row = beginRow(job, page, i, queue.length);
@@ -994,10 +1217,12 @@ async function runQueue(job, queue, signal) {
         if (!job.batch) return "Save canceled.";
         job.failed.add(page.index);
       } else {
-        job.saved.add(page.index);
+        if (!job.merge) job.saved.add(page.index);
         job.failed.delete(page.index);
         const images = `${count} ${count === 1 ? "image" : "images"}`;
-        finishRow(row, "saved", row.skipped.length ? `Saved (${images}, ${skipSummary(row)})` : images);
+        const prefix = job.merge ? "Ready" : "Saved";
+        finishRow(row, job.merge ? "ready" : "saved", row.skipped.length ?
+          `${prefix} (${images}, ${skipSummary(row)})` : images);
       }
     } catch (error) {
       if (signal.aborted) {
@@ -1015,7 +1240,7 @@ async function runQueue(job, queue, signal) {
     }
   }
   if (job.failed.size) return "Finished with errors.";
-  return job.batch ? "Queue complete." : "PDF saved.";
+  return job.batch ? "Queue complete." : fileExtension(job).toUpperCase() + " saved.";
 }
 
 async function startExport(retry = false) {
@@ -1042,7 +1267,7 @@ async function startExport(retry = false) {
     const result = await runQueue(job, queue, signal);
     setPhase(result, job.failed.size ? "failed" : job.saved.size ? "saved" : "");
   } catch (error) {
-    setPhase(signal.aborted ? "Stopped. Saved files are unchanged." : error.message);
+    setPhase(signal.aborted ? "Stopped. Saved files are unchanged." : error.message, signal.aborted ? "" : "failed");
   } finally {
     finishOperation();
   }
@@ -1095,7 +1320,7 @@ function renderGroups() {
       batch.focused = recommended;
       batch.prefix = recommended ? "" : prefix;
       batch.reverse = false;
-      $("batchOrder").value = recommended && preferred.descending ? "asc" : "added";
+      $("batchOrder").value = recommended && preferred.descending && !batch.manual ? "asc" : "added";
       $("range").value = "";
       $("list").scrollTop = 0;
       message();
@@ -1105,12 +1330,192 @@ function renderGroups() {
   }
 }
 
+// A list may contain hundreds of high-resolution photos. Decode only the
+// visible previews, one at a time, and keep a bounded cache of small crops.
+const thumbnailCache = new Map();
+let previewSession = null;
+
+function stopPreviews() {
+  if (!previewSession) return;
+  previewSession.observer.disconnect();
+  previewSession.controller.abort();
+  previewSession.pending.clear();
+  previewSession = null;
+}
+
+async function previewImage(item, url, signal) {
+  const background = settings.backgroundColor;
+  const key = background + item.url;
+  const cached = thumbnailCache.get(key);
+  if (cached) return cached;
+  const image = await loadImage({ ...item }, signal, url);
+  const canvas = document.createElement("canvas");
+  try {
+    canvas.width = 104;
+    canvas.height = 136;
+    const context = canvas.getContext("2d", { alpha: false });
+    const scale = Math.max(canvas.width / image.width, canvas.height / image.height);
+    const w = image.width * scale, h = image.height * scale;
+    context.fillStyle = background;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    const preview = { src: canvas.toDataURL("image/jpeg", 0.89), width: image.width, height: image.height };
+    if (thumbnailCache.size >= 80) thumbnailCache.delete(thumbnailCache.keys().next().value);
+    thumbnailCache.set(key, preview);
+    return preview;
+  } finally {
+    canvas.width = canvas.height = 0;
+    image.removeAttribute("src");
+  }
+}
+
+function startPreviews(container, rows, url) {
+  const pending = new Set();
+  const controller = new AbortController();
+  const { signal } = controller;
+  let running = false;
+  async function process() {
+    if (running) return;
+    running = true;
+    try {
+      while (pending.size && !signal.aborted) {
+        const [node] = pending;
+        pending.delete(node);
+        observer.unobserve(node);
+        const { item } = rows[Number(node.dataset.pos)];
+        try {
+          const preview = await previewImage(item, url, signal);
+          if (signal.aborted || !node.isConnected) return;
+          const img = new Image(52, 68);
+          img.alt = "";
+          img.draggable = false;
+          img.src = preview.src;
+          node.replaceChildren(img);
+          node.closest("label").querySelector(".size").textContent = resolution({ ...preview, exact: true });
+        } catch {
+          if (!signal.aborted) {
+            node.textContent = "—";
+            node.title = "Preview unavailable. Export will try the full image.";
+          }
+        }
+      }
+    } finally {
+      running = false;
+    }
+  }
+  const observer = new IntersectionObserver(entries => {
+    if (signal.aborted) return;
+    for (const entry of entries) {
+      if (entry.isIntersecting) pending.add(entry.target);
+      else pending.delete(entry.target);
+    }
+    process();
+  }, { root: container, rootMargin: "90px 0px" });
+  previewSession = { pending, controller, observer };
+  for (const node of container.querySelectorAll(".thumb")) observer.observe(node);
+}
+
+// Materialize the displayed order into just the visible slots. Group filters,
+// hidden items and URL-based selections remain independent of these positions.
+function reorderVisible(list, rows, from, to) {
+  if (from === to || !rows[from] || !rows[to]) return false;
+  const visible = rows.map(row => row.item);
+  const chosen = new Set(visible);
+  visible.splice(to, 0, ...visible.splice(from, 1));
+  let i = 0;
+  list.items = list.items.map(item => chosen.has(item) ? visible[i++] : item);
+  list.reverse = false;
+  list.manual = true;
+  return true;
+}
+
+let dragging = null;
+
+function moveRow(from, to) {
+  if (state.controller || state.scanning || state.linking) return;
+  const list = currentList();
+  if (!reorderVisible(list, listing(), from, to)) return;
+  if (state.mode === "batch") $("batchOrder").value = "added";
+  $("range").value = "";
+  renderList();
+  const moved = $("list").children[to];
+  moved.querySelector(".drag").focus({ preventScroll: true });
+  moved.scrollIntoView({ block: "nearest" });
+  $("announcement").textContent = `Moved item ${from + 1} to position ${to + 1}.`;
+}
+
+function attachHandle(entry, position, count) {
+  const handle = element("button", "drag", "⋮⋮");
+  handle.draggable = true;
+  handle.disabled = state.measuring || count < 2;
+  handle.title = "Drag to reorder, click for controls or use the arrow keys";
+  handle.setAttribute("aria-label", "Move item " + (position + 1));
+  handle.setAttribute("aria-expanded", "false");
+  handle.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown Home End");
+  handle.addEventListener("keydown", event => {
+    const keys = { ArrowUp: position - 1, ArrowDown: position + 1, Home: 0, End: count - 1 };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    moveRow(position, keys[event.key]);
+  });
+  handle.addEventListener("click", () => {
+    const current = entry.querySelector(".move");
+    handle.setAttribute("aria-expanded", String(!current));
+    if (current) return current.remove();
+    const controls = element("div", "move");
+    for (const step of [-1, 1]) {
+      const button = element("button", "", step < 0 ? "↑" : "↓");
+      button.setAttribute("aria-label", step < 0 ? "Move up" : "Move down");
+      button.disabled = position + step < 0 || position + step >= count;
+      button.addEventListener("click", () => moveRow(position, position + step));
+      controls.append(button);
+    }
+    handle.after(controls);
+  });
+  handle.addEventListener("dragstart", event => {
+    if (state.controller || state.scanning || state.linking) return event.preventDefault();
+    dragging = position;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", String(position + 1));
+    entry.classList.add("dragging");
+  });
+  handle.addEventListener("dragend", () => {
+    dragging = null;
+    entry.classList.remove("dragging");
+    for (const el of $("list").querySelectorAll(".drag-before, .drag-after")) el.classList.remove("drag-before", "drag-after");
+  });
+  entry.addEventListener("dragover", event => {
+    if (dragging == null || position === dragging) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    entry.classList.add(position < dragging ? "drag-before" : "drag-after");
+    const box = $("list").getBoundingClientRect();
+    if (event.clientY - box.top < 28) $("list").scrollTop -= 15;
+    else if (box.bottom - event.clientY < 28) $("list").scrollTop += 15;
+  });
+  entry.addEventListener("dragleave", event => {
+    if (!entry.contains(event.relatedTarget)) entry.classList.remove("drag-before", "drag-after");
+  });
+  entry.addEventListener("drop", event => {
+    if (dragging == null) return;
+    event.preventDefault();
+    const from = dragging;
+    dragging = null;
+    moveRow(from, position);
+  });
+  entry.append(handle);
+}
+
 function renderList() {
+  stopPreviews();
+  dragging = null;
   const batch = state.mode === "batch";
   const multi = batch || isLinked();
   const list = currentList();
   const rows = listing();
   const container = $("list");
+  const thumbs = !multi && !state.measuring && !state.scanning && settings.view === "thumbnails";
   const scroll = container.scrollTop;
   const fragment = document.createDocumentFragment();
   $("picker").hidden = !rows.length;
@@ -1122,14 +1527,15 @@ function renderList() {
     let hint = "Visit a gallery, portfolio or document to see the images on that page.";
     if (batch) {
       title = "Queue your first page";
-      hint = "Add URLs above or scan links from the current page. Each selected page becomes a separate PDF.";
+      hint = "Paste gallery URLs above or scan the current page for links.";
     } else if (state.scanning) {
       title = "Scanning your page…";
       hint = "";
     } else if (list.items.length && list.items.every(item => item.exact)) {
-      title = "No images match this width";
+      title = "No images match these filters";
       const largest = list.items.reduce((max, item) => Math.max(max, item.width), 0);
-      hint = minimumMessage(minimumWidth(), largest);
+      hint = largest < minimumWidth() ? minimumMessage(minimumWidth(), largest) :
+        "Review Minimum Height and the banner filter in Customize.";
     } else if (state.source?.hiddenCount) {
       title = "No images match these filters";
       hint = "Uncheck “Ignore avatars & small UI images” or lower the minimum width.";
@@ -1145,8 +1551,9 @@ function renderList() {
     $("emptyHint").textContent = hint;
   }
 
-  for (const { item, index } of rows) {
+  for (const [position, { item, index }] of rows.entries()) {
     const entry = element("div", "entry");
+    attachHandle(entry, position, rows.length);
     const label = document.createElement("label");
     const box = document.createElement("input");
     box.type = "checkbox";
@@ -1168,7 +1575,14 @@ function renderList() {
     details.append(heading);
     if (secondary) details.append(element("span", "filename", secondary));
     label.title = [name, secondary].filter(Boolean).join("\n");
-    label.append(box, id, details);
+    label.append(box, id);
+    if (thumbs) {
+      const thumb = element("span", "thumb", "…");
+      thumb.dataset.pos = String(position);
+      thumb.setAttribute("aria-hidden", "true");
+      label.append(thumb);
+    }
+    label.append(details);
     entry.append(label);
     if (batch) {
       const remove = element("button", "remove", "×");
@@ -1182,12 +1596,13 @@ function renderList() {
       });
       entry.append(remove);
     } else if (!multi) {
-      label.append(element("span", "size", resolution(item)));
+      (thumbs ? details : label).append(element("span", "size", resolution(item)));
     }
     fragment.append(entry);
   }
   container.replaceChildren(fragment);
   container.scrollTop = scroll;
+  if (thumbs && rows.length) startPreviews(container, rows, state.source.url);
   updateSelection(rows);
 }
 
@@ -1206,32 +1621,37 @@ function nearEnd(log) {
 function render() {
   const { mode, controller, measuring, job, source } = state;
   const activity = mode === "activity";
+  const customize = mode === "customize";
   const batch = mode === "batch";
   const linked = isLinked();
   const multi = batch || linked;
   const busy = !!controller;
   const follow = !$("activity").hidden && nearEnd($("log"));
 
-  for (const key of ["gallery", "batch", "activity"]) {
+  for (const key of ["gallery", "batch", "customize", "activity"]) {
     const tab = $(key + "Tab");
     tab.setAttribute("aria-pressed", String(mode === key));
     tab.disabled = (busy || state.linking) && mode !== key;
   }
   $("rescan").disabled = busy || state.scanning || state.linking;
-  $("activityTab").hidden = !job;
-  $("work").hidden = activity;
-  $("activity").hidden = !activity;
+  $("work").hidden = activity || customize;
+  $("customize").hidden = $("presetTools").hidden = !customize;
+  $("activity").hidden = !activity || !job;
+  $("emptyActivity").hidden = !activity || !!job;
   $("measuring").hidden = !measuring;
   $("cancel").hidden = !busy;
   $("back").hidden = !activity || busy;
   $("retry").hidden = !activity || busy || !job?.failed.size;
-  $("settings").hidden = activity || busy || (!batch && !source);
+  $("settings").hidden = activity || customize || busy || (!batch && !source);
+  $("tip").hidden = customize;
+  if (activity || customize) stopPreviews();
+  if (customize) return;
 
   if (activity) {
-    $("back").textContent = job.batch && !job.linked ? "Back to Batch Queue" : "Back to Gallery";
+    $("back").textContent = job?.batch && !job.linked ? "Back to Batch Queue" : "Back to Gallery";
     $("tip").textContent = busy ? "Keep the panel open. You can switch tabs." :
-      job.failed.size ? "Check the failed pages before retrying." :
-      job.batch && job.saved.size ? "Find your files in WebGalleryPDF under Downloads." :
+      job?.failed.size ? "Check the failed items before retrying." :
+      job?.batch && job.saved.size ? "Find your files " + folderHint(job) + "." :
       "Choose a tab above to start another export.";
     if (follow) $("log").scrollTop = $("log").scrollHeight;
     return;
@@ -1249,9 +1669,16 @@ function render() {
     if ($("collection").value !== name) $("collection").value = name;
   }
   $("scanLinks").disabled = $("addUrls").disabled = state.linking;
-  $("exportText").textContent = linked ? "Export Selected Items to PDF" :
-    batch ? "Export Selected Pages" : "Export Gallery to PDF";
-  $("tip").textContent = multi ? "One PDF per item in WebGalleryPDF under Downloads." :
+  const format = settings.format.toUpperCase();
+  $("mergeOption").hidden = !multi;
+  $("viewMode").hidden = batch || linked || !source || !state.gallery.items.length;
+  $("exportText").textContent = multi && settings.merge ? "Export as One " + format :
+    linked ? "Export Selected Items to " + format :
+    batch ? (format === "PDF" ? "Export Selected Pages" : "Export Selected Pages to " + format) :
+      "Export Gallery to " + format;
+  $("tip").textContent = multi ?
+    (settings.merge ? "One merged " + format : "One " + format + " per item") +
+      " " + folderHint(settings) + "." :
     "Keep the panel open. You can switch tabs.";
   if (!batch && source) {
     $("host").textContent = new URL(source.url).hostname;
@@ -1279,7 +1706,8 @@ function render() {
 }
 
 function updateJobStats(job) {
-  $("stats").textContent = `${job.saved.size} saved · ${job.failed.size} failed`;
+  const progress = job.parts?.size ? job.parts.size + " ready" : job.saved.size + " saved";
+  $("stats").textContent = `${progress} · ${job.failed.size} failed`;
   $("errors").hidden = job.failed.size === 0;
   $("errors").textContent = String(job.failed.size);
 }
@@ -1337,7 +1765,7 @@ function finishRow(entry, state, text) {
   const log = $("log");
   const follow = nearEnd(log);
   entry.row.dataset.state = state;
-  entry.badge.textContent = { saved: "Saved", stopped: "Stopped", failed: "Failed" }[state];
+  entry.badge.textContent = { saved: "Saved", ready: "Ready", stopped: "Stopped", failed: "Failed" }[state];
   if (state === "saved" && entry.skipped.length) entry.badge.textContent = "✓";
   entry.name.after(element("p", "", text));
   if (follow) log.scrollTop = log.scrollHeight;
@@ -1350,14 +1778,19 @@ let scanTimer, scanController;
 let revision = 0;
 let pendingScan = false;
 
-async function readTab(linkFilter = null) {
+async function readTab(linkFilter = null, ticket = revision) {
   const [tab] = await chrome.tabs.query({ active: true, windowId });
-  if (!Number.isInteger(tab?.id) || !/^https?:\/\//i.test(tab.url || "")) return null;
+  if (state.controller || ticket !== revision) return null;
+  if (!Number.isInteger(tab?.id) || !/^https?:\/\//i.test(tab.url || "")) {
+    setHost("");
+    return null;
+  }
+  setHost(new URL(tab.url).hostname);
   const [frame] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     world: "MAIN",
     func: scanPage,
-    args: [tab.url, linkFilter, null, $("ignoreUi").checked]
+    args: [tab.url, linkFilter, null, settings.ignoreUi, false, selectorScope(settings)]
   });
   return frame?.result ? { ...frame.result, url: tab.url, id: tab.id } : null;
 }
@@ -1365,6 +1798,11 @@ async function readTab(linkFilter = null) {
 function galleryList(items, prior) {
   const list = newList();
   list.items = items;
+  if (prior?.manual) {
+    const rank = new Map(prior.items.map((item, index) => [item.url, index]));
+    list.items.sort((a, b) => (rank.get(a.url) ?? Infinity) - (rank.get(b.url) ?? Infinity));
+    list.manual = true;
+  }
   list.reverse = prior?.reverse || false;
   const previous = new Map(prior?.items.map(image => [image.url, image]));
   for (const item of items) {
@@ -1378,6 +1816,7 @@ function galleryList(items, prior) {
 }
 
 function cancelScan() {
+  stopPreviews();
   clearTimeout(scanTimer);
   scanController?.abort();
   scanController = null;
@@ -1403,6 +1842,7 @@ function scheduleScan(delay = 0, retries = 2) {
     }
     if (ticket !== revision || state.controller) return;
     const same = page && state.source?.url === page.url && state.source.id === page.id;
+    if (!same) thumbnailCache.clear();
     const previous = same ? state.source : null;
     const prior = same ? state.sources : {};
     const embedded = page?.source === "embedded";
@@ -1545,7 +1985,7 @@ function addPages(entries, scan = null) {
   const { added, invalid, duplicate } = mergeQueue(list, entries, scan);
   $("range").value = "";
   $("list").scrollTop = 0;
-  $("batchOrder").value = list.focused && list.recommended.descending ? "asc" : "added";
+  $("batchOrder").value = list.focused && list.recommended.descending && !list.manual ? "asc" : "added";
   const summary = list.focused ?
     [`${list.recommended.urls.size} linked items found`] :
     [`${added} ${added === 1 ? "page" : "pages"} added`];
@@ -1577,6 +2017,7 @@ async function scanLinks() {
 function switchMode(mode) {
   if (state.controller || state.linking) return;
   state.mode = mode;
+  $("work").parentElement.scrollTop = 0;
   const resume = mode === "gallery" && state.source?.deferred && !state.scanning;
   if (resume || (mode !== "gallery" && scanController)) scheduleScan();
   $("range").value = "";
@@ -1599,10 +2040,205 @@ function selectRows(positions) {
   renderList();
 }
 
+// Shared settings live outside the page scanner. Only the two CSS selector
+// strings are sent with an injection, never other presets or browsing data.
+function activePreset() {
+  return !!activeHost && Object.hasOwn(sitePresets, activeHost);
+}
+
+function settingsStatus(text, error = false) {
+  $("saveStatus").textContent = text;
+  $("saveStatus").dataset.error = String(error);
+}
+
+function defaultStatus() {
+  return activePreset() ? "Changes save automatically for this site." : "Changes save automatically on this device.";
+}
+
+function validateSelectors() {
+  const warnings = [];
+  for (const key of ["includeSelector", "excludeSelector"]) {
+    const field = $(key);
+    let valid = true;
+    if (field.value.trim()) {
+      try { document.createDocumentFragment().querySelector(field.value); }
+      catch { valid = false; }
+    }
+    field.setAttribute("aria-invalid", String(!valid));
+    if (!valid) warnings.push(key === "includeSelector" ? "Include" : "Exclude");
+  }
+  const warning = $("selectorWarning");
+  warning.hidden = !warnings.length;
+  warning.textContent = warnings.length ? "Invalid CSS in " + warnings.join(" and ") +
+    ". Invalid selectors are ignored until corrected." : "";
+}
+
+function syncControls(skip = null) {
+  document.documentElement.dataset.theme = settings.theme;
+  document.documentElement.dataset.accent = settings.accent;
+  for (const control of document.querySelectorAll("[data-setting]")) {
+    if (control === skip) continue;
+    const key = control.dataset.setting;
+    const value = settings[key];
+    if (control.dataset.value !== undefined) {
+      control.setAttribute("aria-pressed", String(control.dataset.value === value));
+    } else if (control.type === "checkbox") {
+      control.checked = value;
+    } else {
+      const text = key === "quality" ? value.toFixed(2) : String(value);
+      if (control.value !== text) control.value = text;
+    }
+  }
+  if (skip !== $("backgroundHex")) {
+    $("backgroundHex").value = settings.backgroundColor;
+    $("backgroundHex").setAttribute("aria-invalid", "false");
+  }
+  const preset = activePreset();
+  $("presetBadge").hidden = !preset;
+  $("presetBadge").title = activeHost;
+  $("presetHost").textContent = activeHost || "Open a webpage first";
+  $("presetHost").title = activeHost;
+  $("profileLabel").textContent = preset ? "Site preset" : "Global settings";
+  $("savePreset").disabled = !activeHost || preset;
+  $("clearPreset").disabled = !preset;
+  $("resetDefaults").title = "Reset global settings and clear this site's preset. Other sites keep their presets.";
+  $("pdfLayout").hidden = settings.format !== "pdf";
+  $("mergeHelp").textContent = settings.format === "pdf" ?
+    "Collections and queues get one bookmark per item." : "Collections and queues get one folder per item in the archive.";
+  $("filenameExample").textContent = pdfPath({
+    ...settings, domain: activeHost || "site", batch: true, collection: "Collection", size: 1
+  }, { index: 1, label: "First item" });
+  validateSelectors();
+}
+
+function setHost(host) {
+  const changed = host !== activeHost;
+  activeHost = host;
+  const next = resolveSettings(globalSettings, sitePresets, host).values;
+  if (!changed && Object.keys(next).every(key => next[key] === settings[key])) return;
+  settings = next;
+  syncControls();
+  settingsStatus(defaultStatus());
+}
+
+let saving = Promise.resolve();
+
+function persistPreferences(patch) {
+  // Queue rapid edits in input order. Keep a failed write visible and allow
+  // later changes to retry storage instead of breaking the rest of the UI.
+  const revision = ++saveRevision;
+  saving = saving.then(() => chrome.storage.local.set(patch)).then(() => {
+    if (revision === saveRevision) settingsStatus(defaultStatus());
+  }).catch(() => {
+    settingsStatus("Settings couldn’t be saved. Check browser storage and try again.", true);
+  });
+  return saving;
+}
+
+let saveRevision = 0;
+
+function updateSetting(key, value, skip = null) {
+  const next = cleanSettings({ ...settings, [key]: value });
+  const changed = next[key] !== settings[key];
+  settings = next;
+  syncControls(skip);
+  if (!changed) return;
+  if (activePreset()) {
+    sitePresets = { ...sitePresets, [activeHost]: settings };
+    persistPreferences({ sitePresets });
+  } else {
+    globalSettings = settings;
+    persistPreferences({ globalSettings });
+  }
+  if (["includeSelector", "excludeSelector", "ignoreUi"].includes(key)) {
+    $("range").value = "";
+    $("list").scrollTop = 0;
+    scheduleScan(key === "ignoreUi" ? 0 : 220);
+  } else if (["minWidth", "minHeight", "filterBanners"].includes(key)) {
+    $("range").value = "";
+    message();
+    updateGalleryChoice();
+    if (state.mode === "gallery") render();
+  } else if (["view", "format", "merge", "subfolder", "useSubfolder"].includes(key)) {
+    render();
+  }
+}
+
+function bindPreferences() {
+  for (const control of document.querySelectorAll("[data-setting]")) {
+    const key = control.dataset.setting;
+    if (control.dataset.value !== undefined) {
+      control.addEventListener("click", () => updateSetting(key, control.dataset.value));
+      continue;
+    }
+    const change = event => {
+      let value = control.type === "checkbox" ? control.checked : control.value;
+      if (typeof DEFAULT_SETTINGS[key] === "number") {
+        if (value === "" && event.type === "input") return;
+        value = value === "" ? DEFAULT_SETTINGS[key] : Number(value);
+      }
+      if (key === "backgroundColor") value = value.toUpperCase();
+      if (event.type === "change" && typeof value === "string" && !value.trim()) value = DEFAULT_SETTINGS[key];
+      updateSetting(key, value, event.type === "input" ? control : null);
+    };
+    control.addEventListener("input", change);
+    control.addEventListener("change", change);
+  }
+  $("backgroundHex").addEventListener("input", event => {
+    const field = event.target;
+    const valid = /^#[0-9a-f]{6}$/i.test(field.value);
+    field.setAttribute("aria-invalid", String(!valid));
+    if (valid) updateSetting("backgroundColor", field.value.toUpperCase(), field);
+  });
+  $("backgroundHex").addEventListener("change", () => syncControls());
+  $("savePreset").addEventListener("click", () => {
+    if (!activeHost) return;
+    sitePresets = { ...sitePresets, [activeHost]: { ...settings } };
+    syncControls();
+    persistPreferences({ sitePresets });
+  });
+  $("clearPreset").addEventListener("click", () => {
+    const next = { ...sitePresets };
+    delete next[activeHost];
+    sitePresets = next;
+    settings = cleanSettings(globalSettings);
+    syncControls();
+    persistPreferences({ sitePresets });
+    scheduleScan();
+  });
+  $("resetDefaults").addEventListener("click", () => {
+    const reset = resetPreferences(sitePresets, activeHost);
+    globalSettings = reset.globalSettings;
+    settings = globalSettings;
+    sitePresets = reset.sitePresets;
+    syncControls();
+    persistPreferences(reset);
+    scheduleScan();
+  });
+}
+
+async function initializePanel(win) {
+  state.scanning = true;
+  $("rescan").disabled = true;
+  try {
+    const saved = await chrome.storage.local.get(["globalSettings", "sitePresets"]);
+    globalSettings = cleanSettings(saved.globalSettings);
+    if (saved.sitePresets && typeof saved.sitePresets === "object") sitePresets = saved.sitePresets;
+  } catch {
+    settingsStatus("Saved preferences unavailable. Using defaults for this session.", true);
+  }
+  settings = globalSettings;
+  bindPreferences();
+  syncControls();
+  windowId = win.id;
+  scheduleScan();
+}
+
+$("customizeTab").addEventListener("click", () => switchMode("customize"));
 $("galleryTab").addEventListener("click", () => switchMode("gallery"));
 $("batchTab").addEventListener("click", () => switchMode("batch"));
 $("activityTab").addEventListener("click", () => switchMode("activity"));
-$("back").addEventListener("click", () => switchMode(state.job.batch && !state.job.linked ? "batch" : "gallery"));
+$("back").addEventListener("click", () => switchMode(state.job?.batch && !state.job.linked ? "batch" : "gallery"));
 $("rescan").addEventListener("click", () => {
   if (state.mode === "activity") switchMode("gallery");
   if (state.mode === "batch") message("Use Scan Links from Page to add links to the existing queue.");
@@ -1641,24 +2277,6 @@ $("batchOrder").addEventListener("change", () => {
   $("list").scrollTop = 0;
   message();
   renderList();
-});
-$("ignoreUi").addEventListener("change", () => {
-  $("range").value = "";
-  $("list").scrollTop = 0;
-  message();
-  scheduleScan();
-});
-function filterWidth() {
-  $("range").value = "";
-  message();
-  updateGalleryChoice();
-  if (state.mode === "gallery") render();
-}
-
-$("minimum").addEventListener("input", filterWidth);
-$("minimum").addEventListener("change", () => {
-  $("minimum").value = String(minimumWidth());
-  filterWidth();
 });
 $("selectAll").addEventListener("click", () => {
   $("range").value = "";
@@ -1709,7 +2327,4 @@ chrome.tabs.onUpdated.addListener((_id, changes, tab) => {
     scheduleScan(150);
   }
 });
-chrome.windows.getCurrent().then(win => {
-  windowId = win.id;
-  scheduleScan();
-});
+chrome.windows.getCurrent().then(initializePanel);

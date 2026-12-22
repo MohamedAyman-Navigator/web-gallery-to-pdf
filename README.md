@@ -4,7 +4,7 @@
 
 <h1 align="center">Web Gallery to PDF</h1>
 
-<p align="center">Save galleries, comics, multi-issue series and archives as full-bleed PDFs right in your browser.</p>
+<p align="center">Save galleries, comics and archives as PDFs, CBZs or ZIPs. Turn a whole series into one bookmarked PDF.</p>
 
 <p align="center">
   <a href="https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest"><img src="https://img.shields.io/github/v/release/MohamedAyman-Navigator/web-gallery-to-pdf" alt="Latest release"></a>
@@ -14,11 +14,15 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest">Download Latest Release (v1.2.1)</a></strong><br>
-  Under <strong>Assets</strong>, choose <code>web-gallery-to-pdf-v1.2.1.zip</code>. <strong>Code → Download ZIP</strong> gives you the source tree.
+  <strong><a href="https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest">Download Latest Release (v1.3.0)</a></strong><br>
+  Under <strong>Assets</strong>, choose <a href="https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/download/v1.3.0/web-gallery-to-pdf-v1.3.0.zip"><code>web-gallery-to-pdf-v1.3.0.zip</code></a>. <strong>Code → Download ZIP</strong> gives you the source tree.
 </p>
 
+**New in v1.3.0** · [Customize](#customize) your page layout, split spreads, save site presets and try the Comic theme. [Get the release ZIP](https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/tag/v1.3.0) to install it in Chrome, Edge or Brave.
+
 ## Screenshots
+
+The gallery and queue examples show the original three-tab panel. [See the new Customize tab](#customize) for the current layout.
 
 **Single gallery** · Select five views of Saturn on [Wikimedia Commons](https://commons.wikimedia.org/wiki/Commons:Featured_pictures/Astronomy#Saturn). The panel shows estimated resolutions and reports 100 hidden images.
 
@@ -42,84 +46,126 @@
 
 | Feature | What it does |
 | --- | --- |
-| Persistent Chrome Side Panel | Keep browsing or switch tabs during an export. Leave the panel open until it finishes. |
-| Three workflows | Use **Gallery** for portfolios, comic books and webcomics. **Linked collection** detects chapter and issue links automatically. Paste URLs into **Batch Queue** to build your own list. |
-| Clean selections | The default filters skip small icons, avatars shrunk by CSS, comment images and graphics in hidden navigation menus. Minimum width starts at 300 px. |
-| Modern galleries | Find images in `srcset`, `<picture>`, lazy `data-src` and `data-original` attributes, and embedded JSON state. A temporary background tab can render queued pages that need JavaScript. |
-| Full-bleed PDFs | The built-in JavaScript PDF 1.4 engine fits each page to its image. Portrait pages and double-page spreads keep their proportions without cropping or margins. |
-| Queue controls | Wait 1, 2 or 4 seconds between pages. Each image request gets a temporary `Referer` rule. **Cancel** stops the queue. **Retry Failed** preserves numbering and skips completed files. |
-
-After one retry, the exporter skips missing images (HTTP `404` or `410`) and logs their URLs in **Activity**. For HTTP `403`, `429` or `503`, it marks the page for retry, saves no partial PDF and continues with the queue.
+| Persistent Side Panel | Switch tabs or browse while the export runs. Keep the panel open until it finishes. |
+| Three workflows | Save a single gallery, choose chapters from a detected collection, or build a batch from links and pasted URLs. |
+| Clean selections | Filter out icons, CSS-shrunk avatars, comment images, hidden navigation and extreme banners. Preview the remaining images and drag them into reading order. |
+| Modern galleries | Find images in `srcset`, `<picture>`, lazy `data-src` and `data-original` attributes, and embedded JSON. A temporary background tab can render queued pages that require JavaScript. |
+| Three formats | Keep portrait images and double-page spreads full-bleed in a PDF, or save numbered JPEGs in a CBZ or ZIP. Merge a series into a bookmarked PDF or an archive with one folder per item. |
+| Queue controls | Set a 1, 2 or 4 second delay. Follow each item in **Activity**, **Cancel** a running job or use **Retry Failed** to keep the original numbering. |
 
 ## Installation · Chrome, Edge and Brave
 
-1. Download the [release ZIP](https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest) and extract it to a permanent folder.
+1. Download [web-gallery-to-pdf-v1.3.0.zip](https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/download/v1.3.0/web-gallery-to-pdf-v1.3.0.zip) and extract it to a permanent folder.
 2. Open `chrome://extensions/` in Chrome, `edge://extensions/` in Edge or `brave://extensions/` in Brave.
 3. Turn on **Developer mode**.
 4. Click **Load unpacked** and select the folder containing `manifest.json`.
 
-**Keep the extracted folder in place.** Moving or deleting it can stop the extension from loading.
+**Keep the extracted folder in place.** To upgrade an unpacked copy, replace its files in that same folder and click **Reload** on the extension card.
 
 ## Quick usage guide
 
 ### Single gallery or comic issue
 
-1. Open a gallery, portfolio, comic issue or webcomic chapter and click the extension icon.
-2. Use **Rescan Page** after loading more images. Select the pages, check their order and choose **JPEG Quality**.
-3. Click **Export Gallery to PDF**. Leave **Ask where to save** checked to pick a location.
+1. Open a gallery, portfolio, comic issue or webcomic chapter. Click the extension icon and use **Rescan Page** after more images load.
+2. Switch from **List** to **Thumbnails** for previews. Select the images and drag the **⋮⋮** handles into reading order.
+3. Choose **PDF**, **CBZ** or **ZIP** and click the export button. Leave **Ask where to save** checked to pick a location.
 
 ### Linked collection or multi-issue series
 
-1. Open an archive or series index. **Gallery** switches to **Linked collection** when it finds repeated chapter or issue links and mostly thumbnails.
-2. Select the issues or archive entries you want, use **Reverse Order** if needed and set **Collection Name**.
-3. Click **Export Selected Items to PDF**. To select a cover image, use **Show page images instead**.
+1. Open an archive or series index. **Gallery** switches to **Linked collection** when it finds a strong group of links with mostly thumbnails or a single cover.
+2. Select the items, check the order and set **Collection Name**. Use **Show page images instead** to export the covers.
+3. Export individually or check **Merge selected items into one file**. Each PDF bookmark opens the first page of its item.
 
 ### Batch URL queue
 
 1. In **Batch Queue**, paste one URL per line and click **Add URLs**, or choose **Scan Links from Page**.
-2. For scanned links, choose a group. Use **Range Filter** on the visible list. Set the collection name and delay.
-3. Click **Export Selected Pages** and follow each result in **Activity**.
+2. Choose a link group and use **Range Filter** (for example, `1-3, 5`) on the visible list. Set the collection name and delay.
+3. Choose a format and export. Track downloads, skipped images and retries in **Activity**.
 
-Both collection workflows save one PDF per selected page under `Downloads/WebGalleryPDF/<Collection Name>/`. Select parts 4 and 12 to get `001 - Part 4.pdf` and `002 - Part 12.pdf`.
+**Reordering works in all three lists.** Click a handle for move buttons, or focus it and press <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Home</kbd> or <kbd>End</kbd>. Checked items keep their selections as they move.
+
+## Customize
+
+**Customize** saves changes automatically on this device. The format, quality and minimum width controls in the export panel use the same settings.
+
+<p align="center">
+  <img src="docs/preview-customize-comic.png" width="420" alt="Customize with the Comic theme and Crimson accent, split spreads, a merged PDF, a black background and facing pages">
+</p>
+
+### Appearance and presets
+
+- Choose **Dark**, **OLED Black**, **Light**, **System** or **Comic**. Pair any theme with **Teal**, **Crimson**, **Amber** or **Indigo**. Comic uses ink borders, halftone dots and local lettering. No theme downloads fonts or assets.
+- Select **Save for this site** to copy your current settings to the active hostname. While the **Site preset** badge is visible, changes apply only to that hostname. Switching tabs or rescanning loads the matching preset or the global settings.
+- **Clear site preset** restores the global settings for this site. **Reset Defaults** resets the global settings and clears the current site's preset. Presets for other sites stay in place.
+
+### Images and PDF layout
+
+| Setting | Options and behavior |
+| --- | --- |
+| Page size and margins | **Native** uses a 612 pt width and proportional height. **A4** and **Letter** center the image without cropping. Choose 0, 18 or 36 pt margins. |
+| Background | White, black or a custom `#RRGGBB` color fills transparent pixels in every format and unused paper in PDFs. |
+| Viewer layout | Continuous scroll is the default. Choose single pages or facing pages with the cover on the right or left. PDF readers may override these preferences. |
+| Reading direction | Choose left to right or right to left. **Split double-page spreads** divides images wider than 1.2 times their height into equal halves and exports the left or right half first to match your direction. |
+| Image size | Keep original width or cap each output page at 1800, 1400 or 1000 px. Smaller images stay at their original size. JPEG quality options are 92%, 80% and 65%. |
+| Filters | Minimum width starts at 300 px and height at 0 px. The banner filter skips images wider than 4.5 times their height or taller than 5 times their width. A 2:1 spread passes. Filters run before splitting and resizing. |
+
+Open **Advanced Selectors** under **Filters** to limit the scan to matching images or containers. For example, include `main .gallery` and exclude `.ad, .sidebar`. A valid selector restricts scanning to the document tree so unrelated embedded data cannot add extra images. Invalid selectors show an inline warning and are ignored until corrected.
+
+### Files and folders
+
+| With default names | Example under Downloads |
+| --- | --- |
+| Single gallery | `Alpine Sketches.pdf` |
+| Separate collection items | `WebGalleryPDF/Field Notes/001 - Part 4.pdf` and `WebGalleryPDF/Field Notes/002 - Part 12.pdf` |
+| One bookmarked PDF | `WebGalleryPDF/Field Notes.pdf` |
+| One CBZ or ZIP | `WebGalleryPDF/Field Notes.cbz` containing `001 - Part 4/001.jpg` and `002 - Part 12/001.jpg` |
+
+Single archives contain `001.jpg`, `002.jpg` and so on. Both archive types store the converted JPEGs without further compression. Choose 2, 3 or 4 digits for numbering. The exporter adds digits for larger selections as needed.
+
+Use `{index}`, `{title}`, `{collection}`, `{domain}` and `{date}` (local `YYYY-MM-DD`) in the subfolder or filename templates. The defaults are `{title}` for galleries, `{index} - {title}` for collection items and `{collection}` for merged files. The exporter adds the file extension, removes unsafe path characters and treats the subfolder as a single directory name. Enable **Use subfolder for single galleries too** to organize individual exports there.
 
 ## Under the hood
 
 - [`manifest.json`](manifest.json) registers the Manifest V3 service worker, toolbar action, Side Panel and permissions.
-- [`background.js`](background.js) fetches HTML and images. It converts image bytes to a binary string in 32 KiB chunks, then Base64-encodes it once for the panel.
-- [`sidepanel.html`](sidepanel.html) defines the image and link checklists, settings, progress bars and activity log.
-- [`sidepanel.js`](sidepanel.js) checks decoded widths and uses Canvas to convert images to JPEG on a white background. It clears image buffers and revokes Blob URLs between PDFs.
-- [`pdf-builder.js`](pdf-builder.js) embeds baseline JPEG bytes directly with `/DCTDecode`. Each `/MediaBox` is 612 pt wide with a proportional height. The writer counts bytes as it goes to record exact object offsets in `xref`.
+- [`background.js`](background.js) fetches HTML and images sequentially. It converts image bytes in 32 KiB chunks before Base64 encoding and manages temporary tabs and request rules.
+- [`sidepanel.html`](sidepanel.html) and [`sidepanel.css`](sidepanel.css) define the four tabs and offline themes. [`sidepanel.js`](sidepanel.js) scans pages, validates dimensions, splits spreads and normalizes images to JPEG in Canvas.
+- [`pdf-builder.js`](pdf-builder.js) embeds JPEGs with `/DCTDecode`, computes `/MediaBox` and draw coordinates, and records each object's byte offset in `xref`. Bookmarks use page references and Unicode titles. The writer uses PDF 1.4 by default. Facing-page layouts declare PDF 1.5 in the catalog.
+- [`zip-builder.js`](zip-builder.js) writes classic ZIP records with UTF-8 names, CRC-32 checksums and the STORE method. Both writers work entirely in JavaScript with browser APIs.
+
+The panel releases canvases after encoding and revokes download URLs. Merged jobs retain compressed pages until the file is saved. If an item fails, the panel keeps successful parts available for **Retry Failed** in that session. Canceling a merge or starting a new job discards those parts.
 
 ## Privacy & permissions
 
-**Image processing and PDF creation are 100% local to your browser.** The extension uses zero analytics, zero telemetry and no external servers of its own.
+**All image processing, PDF creation and archive assembly happen locally in your browser.** The extension has no analytics, telemetry or servers of its own.
 
-It contacts source pages and image hosts, including when it measures previews. Requests can include browser-managed cookies where allowed. Temporary tabs run the site’s scripts and may appear in your browser history. Only export material you have permission to save.
+The browser contacts source pages and image hosts, including when measuring images or loading thumbnails. Requests can include browser-managed cookies where allowed. Temporary tabs run the site's scripts and may appear in browser history. Settings and site presets stay in local extension storage. The extension does not save your export queue or image content in that storage. Only export material you have permission to save.
 
 | Permission | Why it’s needed |
 | --- | --- |
 | `activeTab` | Grants temporary access to the current tab when you invoke the extension. |
 | `scripting` | Runs the scanner in a page to read image metadata and links. |
-| `downloads` | Saves PDFs and checks whether each download finished. |
-| `sidePanel` | Keeps the controls and export queue available as you browse. |
-| `declarativeNetRequestWithHostAccess` | Sets the image `Referer` to the source origin only. The session rule applies to this extension and the destination origin, then clears on success, error or cancellation. |
+| `downloads` | Saves PDFs, CBZs and ZIPs and checks that each download finishes. |
+| `sidePanel` | Keeps controls and export progress available as you browse. |
+| `declarativeNetRequestWithHostAccess` | Sets the image `Referer` to the source origin. Each temporary rule is scoped to the extension and destination origin and cleared after the request. |
+| `storage` | Saves global settings and presets keyed by hostname in `chrome.storage.local` on this device. |
 | `<all_urls>` | Allows automatic rescans on regular web pages and fetching queued pages and images across different hosts. |
 
 ## Verification & quality
 
-**v1.2.1 passed [41 unit tests](tests/export.test.cjs) and all 18 Playwright scenarios in Chromium.** Run `node --test` from the source tree for the unit tests. The end-to-end suite lives separately.
+**v1.3.0 passed [58 unit tests](tests/export.test.cjs) and 30 Playwright scenarios in Chromium.** Run `node --test` in the source tree for the unit tests. The browser suite and its dependencies live in a separate workspace.
 
-- The **5 live sites** were Wikimedia Commons, Wikipedia, NASA APOD, the Library of Congress and Lorem Picsum.
-- **13 local stress tests** covered transparency, thumbnail detection, missing images, rate limits, cancellation, tab cleanup and a 50-page PDF.
+- **5 live sites** covered Wikimedia Commons, Wikipedia, NASA APOD, the Library of Congress and Lorem Picsum.
+- **13 local stress cases** covered image formats, hidden menus, thumbnails, missing pages, rate limits, tab cleanup, cancellation and a 50-page PDF.
+- **12 customization cases** checked preset persistence, all 20 theme and accent combinations, previews, reordering, CSS filters, split order, custom backgrounds, merged retries, Unicode bookmarks and extracted JPEGs.
 
-The run produced **30 PDFs with 172 pages**. Checks included every cross-reference offset, JPEG stream and page aspect ratio.
+The full run produced **42 PDFs, 2 CBZs and 1 ZIP with 205 pages in total**. The final audit reopened every file to check cross-reference offsets, page geometry, bookmark destinations, archive entries and JPEG checksums where applicable.
 
 ## Troubleshooting
 
 <details>
 <summary>No images met minimum width</summary>
 
-Check the largest width reported in **Activity**. Lower **Minimum Width (px)** to that value or below. If the page contains thumbnails, choose **Show linked items** to look for full-size images on the linked pages.
+Check the largest width reported in **Activity** and lower **Minimum Width (px)** if needed. If the page contains thumbnails, try **Show linked items**. Also review minimum height, the banner filter and any active selectors in **Customize**.
 
 </details>
 
@@ -131,9 +177,16 @@ Confirm the new files are in the folder you originally loaded. Open your browser
 </details>
 
 <details>
-<summary>Rate-limited (HTTP 403/429) on large queues</summary>
+<summary>Missing images or rate limits on large queues</summary>
 
-Open the affected page to confirm you have access. Wait for the site to accept requests again, then click **Retry Failed**. For the next queue, set **Delay between pages** to **4 seconds**.
+For HTTP `404` or `410`, the exporter retries the image once, skips it if still missing and logs its URL. It saves the remaining images if any pass the filters. For HTTP `403`, `429` or `503`, the item fails and no incomplete file is saved. Check that you can access the source page. Wait before using **Retry Failed** and consider setting **Delay between pages** to **4 seconds**.
+
+</details>
+
+<details>
+<summary>My merged file hasn’t downloaded</summary>
+
+A merge waits for every selected item to succeed. Check **Activity** and use **Retry Failed** before closing the panel. Large merges need more browser storage and memory. Use a lower **Max Image Width**, choose a smaller selection or save separate files. Classic ZIP and CBZ archives must stay below 4 GiB and 65,535 entries.
 
 </details>
 

@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Web Gallery to PDF",
-  "version": "1.2.1",
-  "description": "Export webpage images or a linked collection as full-bleed PDFs from the browser side panel.",
+  "version": "1.3.0",
+  "description": "Save galleries and linked collections as PDFs, CBZ or ZIP archives with custom layouts, page order and site presets.",
   "permissions": [
     "activeTab",
     "scripting",
     "downloads",
     "sidePanel",
-    "declarativeNetRequestWithHostAccess"
+    "declarativeNetRequestWithHostAccess",
+    "storage"
   ],
   "host_permissions": [
     "<all_urls>"

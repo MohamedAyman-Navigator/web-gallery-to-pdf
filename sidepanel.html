@@ -1,192 +1,18 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-accent="teal">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'">
   <title>Web Gallery to PDF</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --accent: #68ebc7;
-      --bg: #101519;
-      --panel: #161d22;
-      --line: #29343b;
-      --light: #edf2f4;
-      --muted: #a5b4bf;
-      --red: #ffafa6;
-      --pad: clamp(12px, 4vw, 24px);
-      font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
-      color: var(--light);
-      background: var(--bg);
-      font-variant-numeric: tabular-nums;
-    }
-    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #44535c transparent; }
-    [hidden] { display: none !important; }
-    body, h1, h2, h3, p, ol { margin: 0; }
-    body, main, #work, #picker, #activity { display: flex; flex-direction: column; }
-    body { height: 100vh; height: 100dvh; font: inherit; }
-    header, nav, .row, .between, button, .entry, .entry label, #log li {
-      display: flex; align-items: center; gap: 8px;
-    }
-    header, footer { flex: none; padding: 14px var(--pad); background: var(--panel); }
-    h1 { font-size: 16px; font-weight: 700; line-height: 1.1; letter-spacing: -.5px; }
-    h1 span { color: var(--accent); font-weight: 600; white-space: nowrap; }
-    h2 { font-size: 18px; letter-spacing: -.3px; line-height: 1.3; margin-top: 5px; }
-    h2, p, #log li { overflow-wrap: anywhere; }
-    #pageTitle, #jobTitle { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-    h3, .caption { font-size: 11px; font-weight: 650; color: var(--accent); text-transform: uppercase; letter-spacing: 1px; }
-    h3 { color: var(--muted); margin: 16px 0 7px; }
-    p, #stats { color: var(--muted); font-size: 12px; }
-    button, input, select, textarea { font: inherit; color: inherit; min-width: 0; }
-    button, input:not([type="checkbox"]), select, textarea {
-      border: 1px solid #36454e; border-radius: 8px; padding: 7px 9px; background: #12181d;
-    }
-    button { justify-content: center; background: #202a31; font-size: 12px; font-weight: 600; white-space: nowrap; }
-    button, select, input[type="checkbox"], .entry label, #galleryOptions label { cursor: pointer; }
-    button:hover:enabled, select:hover, textarea:hover, input:not([type="checkbox"]):hover { border-color: #729098; }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    :disabled { opacity: .46; cursor: default; }
-    input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; }
-    input::placeholder, textarea::placeholder { color: #97a6b1; }
-    textarea { resize: vertical; min-height: 49px; max-height: 165px; }
-    svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7;
-      stroke-linecap: round; stroke-linejoin: round; flex: none; }
-    #rescan { margin-left: auto; padding: 6px 9px; gap: 6px; background: transparent; }
-    nav { background: var(--panel); padding: 0 var(--pad); border-bottom: 1px solid var(--line); gap: 6px; }
-    nav button {
-      flex: 1; border: 0; background: transparent; padding: 8px 0 10px; border-radius: 0;
-      color: var(--muted); gap: 4px; font-size: 13px;
-    }
-    nav button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent); color: var(--accent); }
-    nav button:enabled:hover, .link:hover:enabled { color: var(--accent); }
-    .link { font-size: 12px; background: none; border: 0; padding: 4px 2px; color: #c3d1d9; }
-    .between { justify-content: space-between; }
-    main { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--pad); }
-    #work, #activity { flex: 1; padding: 16px 0 12px; }
-    #host, .filename, .label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #sizeNote { margin-top: 5px; }
-    #sourceRow { gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-    #sourceBadge, #groups button {
-      border-radius: 12px; font-size: 11px; padding: 3px 8px; font-weight: 600;
-    }
-    #sourceBadge { color: var(--accent); background: #193d35; }
-    #switchSource, #switchView { padding: 2px 0; color: #c3cbff; font-size: 11px; }
-    .filters, #groups { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
-    .filters:not(:has(> :not([hidden]))) { display: none; }
-    .filters { margin-top: 9px; }
-    #groups { flex: 1 1 165px; min-width: 0; }
-    #groups button { max-width: 100%; gap: 6px; }
-    #groups button span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-    #groups button b { color: var(--muted); font-size: 10px; }
-    #groups [aria-pressed="true"] { border-color: #419e8a; background: #1d3935; color: var(--accent); }
-    #batchOrder { width: 105px; margin-left: auto; padding: 5px 4px; font-size: 12px; font-weight: 600; }
-    #fallbackOption { cursor: pointer; font-size: 12px; color: #c0cfd9; }
-    #empty {
-      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      text-align: center; padding: 25px 0; gap: 6px;
-    }
-    #empty svg { width: 61px; height: 61px; background: #16312e; border-radius: 18px; padding: 10px; color: var(--accent); }
-    #empty p { font-size: 13px; max-width: 32ch; }
-    .row input[type="text"], textarea { flex: 1; }
-    #queueTools .row { align-items: stretch; }
-    #queueTools .row + .row { margin-top: 9px; }
-    #message { padding-top: 8px; }
-    #message[data-error="true"], #phase[data-state="failed"] { color: var(--red); }
-    #picker { flex: 1; }
-    #selection { margin: 13px 0 6px; }
-    #selected { margin-right: auto; }
-    .tools { gap: 6px; margin-bottom: 10px; }
-    .tools button { padding-inline: 8px; gap: 4px; }
-    #reverse[aria-pressed="true"] { border-color: #419e8a; background: #1d3935; color: var(--accent); }
-    #reverse[aria-pressed="true"] svg { transform: rotate(180deg); }
-    .scroll {
-      min-height: 118px; flex: 1 0 0; overflow: auto; padding: 0; border: 1px solid var(--line);
-      border-radius: 11px; background: var(--panel);
-    }
-    .entry + .entry, #log li + li { border-top: 1px solid var(--line); }
-    .entry { padding: 0 10px; }
-    .entry:hover { background: #1b262c; }
-    .entry label { flex: 1; min-width: 0; padding: 10px 0; min-height: 44px; }
-    .entry:has(input:not(:checked)) .label { color: var(--muted); }
-    .index, .size { color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
-    .index { font-family: ui-monospace, Consolas, monospace; }
-    .details { min-width: 0; flex: 1; }
-    .filename { color: var(--muted); font-size: 11px; }
-    .remove { border: 0; font-size: 18px; padding: 2px 4px; background: transparent; color: var(--muted); }
-    .remove:hover { color: var(--red); }
-    #progress { margin-top: 15px; padding: 13px; border-radius: 10px; background: #1b252b; }
-    #progress .between { font-size: 12px; }
-    #progress b { font-weight: 600; }
-    progress {
-      display: block; width: 100%; height: 6px; appearance: none; border: none;
-      border-radius: 6px; overflow: hidden; margin: 7px 0 12px;
-    }
-    progress::-webkit-progress-bar { background: #34434b; }
-    progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
-    #imagesDone::-webkit-progress-value { background: #a7b8ff; }
-    #phase[data-state="saved"] { color: var(--accent); }
-    #log li { padding: 11px; align-items: baseline; }
-    #log p { margin-top: 4px; }
-    #log .skipped { margin-top: 6px; color: #ffd895; font-size: 12px; }
-    #log .skipped summary { cursor: pointer; }
-    #log .skipped p { user-select: text; font-size: 11px; color: var(--muted); }
-    #log .badge, #errors {
-      border-radius: 5px; font-size: 11px; font-weight: 650; padding: 3px 7px;
-      background: #353351; color: #cec9ff;
-    }
-    #log [data-state="saved"] .badge { background: #193d35; color: var(--accent); }
-    #log [data-state="failed"] .badge, #errors { color: var(--red); background: #492e31; }
-    #log [data-state="failed"] p { color: #f1b5ad; }
-    footer, #settings { display: grid; gap: 10px; }
-    footer { border-top: 1px solid var(--line); }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-    #galleryOptions { display: grid; gap: 7px; }
-    #hiddenCount { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
-    .grid label, #galleryOptions, #measuring { font-size: 12px; color: #c0cfd9; font-weight: 500; }
-    .grid input, .grid select { display: block; width: 100%; margin-top: 4px; height: 35px; font-size: 13px; color: var(--light); }
-    footer button { width: 100%; min-height: 39px; font-size: 13px; }
-    .primary { background: var(--accent); border-color: transparent; font-weight: 700; color: #0b241f; }
-    .primary:hover:enabled { background: #8af5d7; border-color: transparent; }
-    .primary:active:enabled { background: #41d8b1; }
-    #cancel { border-color: #804449; background: #452a2c; color: #ffbbb5; }
-    #tip { text-align: center; }
-    @media (max-width: 360px) {
-      h1 span { display: block; font-size: 13px; margin-top: 2px; }
-      .tools button { font-size: 11px; padding-inline: 6px; }
-      .grid label { font-size: 11px; }
-      .grid select { padding-inline: 5px; }
-      nav button { font-size: 12px; }
-    }
-    @media (max-width: 310px) {
-      #reverse svg, #rescan svg { display: none; }
-      .tools { flex-wrap: wrap; }
-      #range { min-width: 68px; }
-      #queueTools .row { flex-wrap: wrap; }
-      #queueTools input { min-width: 112px; }
-    }
-    @media (max-height: 695px) {
-      header, footer { padding-block: 8px; }
-      #work, #activity { padding-block: 9px; }
-      #selection { margin: 6px 0 4px; }
-      #queueTools .row + .row { margin-top: 6px; }
-      .entry label { padding-block: 7px; }
-      .tools { margin-bottom: 7px; }
-      #tip { display: none; }
-      .grid input, .grid select { height: 31px; padding-block: 4px; }
-      #settings, footer { gap: 7px; }
-    }
-    @media (max-height: 375px) {
-      body { height: auto; min-height: 100dvh; }
-      .scroll { max-height: 180px; }
-    }
-  </style>
+  <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
   <header>
     <img src="icons/icon48.png" width="30" height="30" alt="">
     <h1>Web Gallery <span>to PDF</span></h1>
-    <button id="rescan" title="Rescan the active webpage">
+    <span id="presetBadge" hidden>Site preset</span>
+    <button id="rescan" aria-label="Rescan Page" title="Rescan the active webpage">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14 1l1 2M4 13l1 2a8 8 0 0 0 14 1"/></svg>
       Rescan Page
     </button>
@@ -194,13 +20,18 @@
   <nav aria-label="Workspace">
     <button id="galleryTab" aria-pressed="true">Gallery</button>
     <button id="batchTab" aria-pressed="false">Batch Queue</button>
-    <button id="activityTab" aria-pressed="false" hidden>Activity <span id="errors" hidden></span></button>
+    <button id="customizeTab" aria-pressed="false">Customize</button>
+    <button id="activityTab" aria-pressed="false">Activity <span id="errors" hidden></span></button>
   </nav>
   <main>
     <section id="work">
       <div id="pageInfo" hidden>
         <div class="between">
           <span id="host" class="caption"></span>
+          <div id="viewMode" role="group" aria-label="Gallery view" hidden>
+            <button id="listView" data-setting="view" data-value="list">List</button>
+            <button id="thumbnailView" data-setting="view" data-value="thumbnails">Thumbnails</button>
+          </div>
           <button id="check" class="link" title="Fetch images with estimated or unknown sizes to measure them before export" hidden>Check sizes</button>
         </div>
         <h2 id="pageTitle" dir="auto"></h2>
@@ -258,6 +89,167 @@
       </section>
     </section>
 
+    <section id="customize" aria-labelledby="customTitle" hidden>
+      <div class="between customTitle">
+        <h2 id="customTitle">Customize</h2>
+        <button id="resetDefaults" class="link">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2.3 8"/></svg>
+          Reset Defaults
+        </button>
+      </div>
+      <p id="saveStatus" role="status">Changes save automatically on this device.</p>
+      <details class="card" open>
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c2 0 2-2 1-3-2-2 0-4 2-4h3c6 0 3-11-6-11Z"/><path d="M6 12h1m2-4h1m4 0h1" stroke-width="3"/></svg>
+          Appearance
+        </summary>
+        <div class="fields">
+          <div>
+            <span class="fieldName" id="themeName">Theme</span>
+            <div id="theme" class="choices" role="group" aria-labelledby="themeName">
+              <button data-setting="theme" data-value="dark"><span class="mini" aria-hidden="true"></span>Dark</button>
+              <button data-setting="theme" data-value="oled"><span class="mini" aria-hidden="true"></span>OLED Black</button>
+              <button data-setting="theme" data-value="light"><span class="mini" aria-hidden="true"></span>Light</button>
+              <button data-setting="theme" data-value="system"><span class="mini" aria-hidden="true"></span>System</button>
+              <button data-setting="theme" data-value="comic"><span class="mini" aria-hidden="true"></span>Comic</button>
+            </div>
+          </div>
+          <div>
+            <span class="fieldName" id="accentName">Accent</span>
+            <div id="accent" class="choices" role="group" aria-labelledby="accentName">
+              <button data-setting="accent" data-value="teal">Teal</button>
+              <button data-setting="accent" data-value="crimson">Crimson</button>
+              <button data-setting="accent" data-value="amber">Amber</button>
+              <button data-setting="accent" data-value="indigo">Indigo</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="card" open>
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+          Export
+        </summary>
+        <div class="fields">
+          <div class="grid">
+            <label>Output Format
+              <select id="customFormat" data-setting="format">
+                <option value="pdf">PDF</option><option value="cbz">CBZ</option><option value="zip">ZIP</option>
+              </select>
+            </label>
+            <label>JPEG Quality
+              <select id="customQuality" data-setting="quality">
+                <option value="0.92">High (92%)</option><option value="0.80">Medium (80%)</option>
+                <option value="0.65">Compact (65%)</option>
+              </select>
+            </label>
+            <label>Max Image Width
+              <select id="maxImageWidth" data-setting="maxImageWidth">
+                <option value="0">Original</option><option value="1800">1800 px</option>
+                <option value="1400">1400 px</option><option value="1000">1000 px</option>
+              </select>
+            </label>
+            <label>Reading Direction
+              <select id="readingDirection" data-setting="readingDirection">
+                <option value="L2R">Left to right</option><option value="R2L">Right to left</option>
+              </select>
+            </label>
+          </div>
+          <label class="row"><input type="checkbox" id="splitSpreads" data-setting="splitSpreads">Split double-page spreads</label>
+          <div>
+            <label class="row"><input type="checkbox" id="customMerge" data-setting="merge">Merge selected items into one file</label>
+            <p class="help" id="mergeHelp">Add a bookmark for each item in a collection or queue.</p>
+          </div>
+          <div class="colorRow">
+            <span class="fieldName">Background</span>
+            <button id="white" data-setting="backgroundColor" data-value="#FFFFFF" title="White" aria-label="White"></button>
+            <button id="black" data-setting="backgroundColor" data-value="#000000" title="Black" aria-label="Black"></button>
+            <label class="colorPicker"><input type="color" id="backgroundColor" data-setting="backgroundColor" aria-label="Custom background color"></label>
+            <input id="backgroundHex" type="text" placeholder="#FFFFFF" maxlength="7" aria-label="Hex background color" spellcheck="false">
+          </div>
+        </div>
+      </details>
+
+      <details class="card" id="pdfLayout" open>
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M6 8h3m-3 4h3m6-4h3m-3 4h3"/></svg>
+          PDF layout
+        </summary>
+        <div class="fields">
+          <div class="grid">
+            <label>Page Size
+              <select id="pageSize" data-setting="pageSize">
+                <option value="native">Native</option><option value="a4">A4</option><option value="letter">Letter</option>
+              </select>
+            </label>
+            <label>Margins
+              <select id="marginPt" data-setting="marginPt">
+                <option value="0">None (0 pt)</option><option value="18">18 pt</option><option value="36">36 pt</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">Viewer Layout
+            <select id="pageLayout" data-setting="pageLayout">
+              <option value="OneColumn">Continuous scroll</option>
+              <option value="SinglePage">Single page</option>
+              <option value="TwoPageRight">Facing pages · cover on right</option>
+              <option value="TwoPageLeft">Facing pages · cover on left</option>
+            </select>
+          </label>
+        </div>
+      </details>
+
+      <details class="card" open>
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18l-7 8v7l-4 2v-9Z"/></svg>
+          Filters
+        </summary>
+        <div class="fields">
+          <div class="grid">
+            <label>Minimum Width (px)<input type="number" id="minWidth" data-setting="minWidth" min="0" max="65535" step="1"></label>
+            <label>Minimum Height (px)<input type="number" id="minHeight" data-setting="minHeight" min="0" max="65535" step="1"></label>
+          </div>
+          <label class="row"><input type="checkbox" id="customIgnoreUi" data-setting="ignoreUi">Ignore avatars &amp; small UI images</label>
+          <label class="row"><input type="checkbox" id="filterBanners" data-setting="filterBanners">Filter extreme banner aspect ratios</label>
+          <details id="advanced">
+            <summary>Advanced Selectors</summary>
+            <p class="help">Match images or their containers. Valid selectors limit scans to the page DOM, including queued pages.</p>
+            <label class="field">Include CSS selector<input id="includeSelector" data-setting="includeSelector" maxlength="512" type="text" placeholder="main, .gallery" spellcheck="false"></label>
+            <label class="field">Exclude CSS selector<input id="excludeSelector" data-setting="excludeSelector" maxlength="512" type="text" placeholder=".sidebar, .ad" spellcheck="false"></label>
+            <p id="selectorWarning" role="alert" hidden></p>
+          </details>
+        </div>
+      </details>
+
+      <details class="card" open>
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></svg>
+          Files &amp; folders
+        </summary>
+        <div class="fields">
+          <div class="grid">
+            <label>Subfolder<input type="text" id="subfolder" data-setting="subfolder" maxlength="80" placeholder="WebGalleryPDF"></label>
+            <label>Zero-padding width<select id="padding" data-setting="padding"><option value="2">2 digits · 01</option><option value="3">3 digits · 001</option><option value="4">4 digits · 0001</option></select></label>
+          </div>
+          <label class="row"><input type="checkbox" id="useSubfolder" data-setting="useSubfolder">Use subfolder for single galleries too</label>
+          <label class="field">Single gallery template<input id="galleryTemplate" data-setting="galleryTemplate" type="text" maxlength="180" placeholder="{title}" spellcheck="false"></label>
+          <label class="field">Filename Template for collection items<input id="filenameTemplate" data-setting="filenameTemplate" type="text" maxlength="180" placeholder="{index} - {title}" spellcheck="false"></label>
+          <label class="field">Merged file template<input id="mergedTemplate" data-setting="mergedTemplate" type="text" maxlength="180" placeholder="{collection}" spellcheck="false"></label>
+          <p class="help">Filenames and the subfolder accept <code>{index}</code>, <code>{title}</code>, <code>{collection}</code>, <code>{domain}</code> and <code>{date}</code>. The extension adds the file type.</p>
+          <p id="filenameExample"></p>
+          <label class="row"><input type="checkbox" id="customSaveAs" data-setting="saveAs">Ask where to save single galleries</label>
+          <label class="field">Delay between pages<select id="customDelay" data-setting="delay"><option value="1">1 second</option><option value="2">2 seconds</option><option value="4">4 seconds</option></select></label>
+          <label class="row"><input type="checkbox" id="customFallback" data-setting="fallback">Use background tab fallback for JS-rendered pages</label>
+        </div>
+      </details>
+    </section>
+
+    <section id="emptyActivity" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM8 10h8m-8 4h5"/></svg>
+      <h2>No exports yet</h2>
+      <p>Start a gallery or queue to see progress, saved files and any issues here.</p>
+    </section>
     <section id="activity" hidden>
       <div class="between"><span class="caption" id="jobType"></span><span id="stats"></span></div>
       <h2 id="jobTitle" dir="auto"></h2>
@@ -275,21 +267,34 @@
     </section>
   </main>
   <footer>
+    <div id="presetTools" hidden>
+      <div class="between"><strong id="profileLabel">Global settings</strong><span id="presetHost"></span></div>
+      <div class="grid">
+        <button id="savePreset" class="primary">Save for this site</button>
+        <button id="clearPreset">Clear site preset</button>
+      </div>
+    </div>
     <div id="settings" hidden>
       <div id="outputOptions" class="grid" hidden>
         <label>Collection Name<input type="text" id="collection" placeholder="Collection" maxlength="100" autocomplete="off"></label>
         <label>Delay between pages
-          <select id="delay">
+          <select id="delay" data-setting="delay">
             <option value="1">1 second</option>
             <option value="2" selected>2 seconds</option>
             <option value="4">4 seconds</option>
           </select>
         </label>
       </div>
-      <div class="grid">
-        <label>Minimum Width (px)<input id="minimum" type="number" min="0" max="65535" step="1" value="300"></label>
+      <label id="mergeOption" class="row" hidden>
+        <input type="checkbox" id="merge" data-setting="merge">Merge selected items into one file
+      </label>
+      <div class="grid quick">
+        <label>Format
+          <select id="format" data-setting="format"><option value="pdf">PDF</option><option value="cbz">CBZ</option><option value="zip">ZIP</option></select>
+        </label>
+        <label>Minimum Width (px)<input id="minimum" data-setting="minWidth" type="number" min="0" max="65535" step="1" value="300"></label>
         <label>JPEG Quality
-          <select id="quality">
+          <select id="quality" data-setting="quality">
             <option value="0.92" selected>High (92%)</option>
             <option value="0.80">Medium (80%)</option>
             <option value="0.65">Compact (65%)</option>
@@ -297,16 +302,16 @@
         </label>
       </div>
       <label id="fallbackOption" class="row" hidden>
-        <input type="checkbox" id="fallback" checked>
+        <input type="checkbox" id="fallback" data-setting="fallback" checked>
         <span>Use background tab fallback for JS-rendered pages</span>
       </label>
       <div id="galleryOptions">
         <label class="row" title="Hide images shown under 120px wide, avatars, comments, and navigation images">
-          <input type="checkbox" id="ignoreUi" checked>
+          <input type="checkbox" id="ignoreUi" data-setting="ignoreUi" checked>
           <span>Ignore avatars &amp; small UI images</span>
           <span id="hiddenCount" hidden></span>
         </label>
-        <label class="row"><input type="checkbox" id="saveAs" checked>Ask where to save</label>
+        <label class="row"><input type="checkbox" id="saveAs" data-setting="saveAs" checked>Ask where to save</label>
       </div>
       <button id="export" class="primary">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
@@ -325,7 +330,9 @@
     <button id="back" hidden>Back to Gallery</button>
     <p id="tip">Keep this panel open while exporting.</p>
   </footer>
+  <span id="announcement" class="sr-only" role="status"></span>
   <script src="pdf-builder.js"></script>
+  <script src="zip-builder.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

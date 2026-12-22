@@ -769,3 +769,308 @@ test("an all-small batch reports the largest decoded width, ignoring layout esti
   assert.equal(downloads.length, 0);
   assert.deepEqual([...job.failed], [1]);
 });
+
+// v1.3 cross-reference checks treat binary streams as bytes. Separately
+// verify the exact default catalog, fixed-size drawing boxes and destinations.
+async function readObjects(blob) {
+  assert.equal(blob.type, "application/pdf");
+  const raw = Buffer.from(await blob.arrayBuffer()).toString("latin1");
+  assert.ok(raw.startsWith("%PDF-1.4\n"));
+  const start = Number(raw.match(/startxref\n(\d+)\n%%EOF\n$/)[1]);
+  const lines = raw.slice(start).split("\n");
+  assert.equal(lines[0], "xref");
+  const size = Number(lines[1].split(" ")[1]);
+  assert.equal(lines[2], "0000000000 65535 f ");
+  assert.equal(lines[size + 2], "trailer");
+  assert.equal(lines[size + 3], "<< /Size " + size + " /Root 1 0 R >>");
+  const offsets = [0];
+  for (let id = 1; id < size; id++) {
+    assert.match(lines[id + 2], /^\d{10} 00000 n $/);
+    const off = Number(lines[id + 2].slice(0, 10));
+    assert.ok(off > offsets[id - 1] && off < start);
+    assert.ok(raw.startsWith(id + " 0 obj\n", off));
+    offsets.push(off);
+  }
+  offsets.push(start);
+  const objects = [null];
+  for (let id = 1; id < size; id++) {
+    const block = raw.slice(offsets[id], offsets[id + 1]);
+    assert.ok(block.endsWith("endobj\n"));
+    if (block.includes("\nstream\n")) {
+      const begin = block.indexOf("\nstream\n") + 8;
+      const length = Number(block.match(/\/Length (\d+)/)[1]);
+      assert.equal(block.slice(begin + length), "\nendstream\nendobj\n");
+    }
+    objects.push(block);
+  }
+  return objects;
+}
+
+const photo = (width, height) => ({ width, height, bytes: jpeg });
+
+test("default PDF keeps native dimensions with one column and left-to-right viewing", async () => {
+  const { context } = setup([]);
+  const objects = await readObjects(context.buildPdfFromJpegs([photo(600, 900), photo(1200, 600)]));
+  assert.equal(objects.length, 9);
+  assert.match(objects[1], /\/PageLayout \/OneColumn \/ViewerPreferences << \/Direction \/L2R >>/);
+  assert.doesNotMatch(objects[1], /Outlines|\/Version/);
+  assert.match(objects[3], /MediaBox \[0 0 612 918\]/);
+  assert.match(objects[8], /q\n612 0 0 306 0 0 cm/);
+  assert.doesNotMatch(objects[5], / re f/);
+});
+
+test("A4 with 18 pt margins centers a spread on a custom RGB background", async () => {
+  const { context } = setup([]);
+  const objects = await readObjects(context.buildPdfFromJpegs([photo(1200, 600)], {
+    pageSize: "a4", marginPt: 18, backgroundColor: "#00FF80", pageLayout: "SinglePage"
+  }));
+  assert.match(objects[1], /\/PageLayout \/SinglePage/);
+  assert.match(objects[3], /MediaBox \[0 0 595\.28 841\.89\]/);
+  assert.match(objects[5], /0 1 0\.50196078 rg 0 0 595\.28 841\.89 re f\n559\.28 0 0 279\.64 18 281\.125 cm/);
+});
+
+test("Letter portrait fits the printable height with symmetric margins and R2L preferences", async () => {
+  const { context } = setup([]);
+  const objects = await readObjects(context.buildPdfFromJpegs([photo(300, 900)], {
+    pageSize: "letter", marginPt: 36, backgroundColor: "#000000", pageLayout: "TwoPageRight", readingDirection: "R2L"
+  }));
+  assert.match(objects[1], /PageLayout \/TwoPageRight \/ViewerPreferences << \/Direction \/R2L >> \/Version \/1\.5/);
+  assert.match(objects[5], /0 0 0 rg 0 0 612 792 re f\n240 0 0 720 186 36 cm/);
+});
+
+test("PDF outlines form a doubly linked UTF-16BE tree with exact target page offsets", async () => {
+  const { context } = setup([]);
+  const titles = ["Start (A)\\B", "الفصل الأول 📙", "終"];
+  const objects = await readObjects(context.buildPdfFromJpegs(Array(4).fill(photo(5, 7)), {
+    pageLayout: "TwoPageLeft", outlines: titles.map((title, i) => ({ title, pageIndex: [0, 1, 3][i] }))
+  }));
+  assert.equal(objects.length, 19);
+  assert.match(objects[1], /\/Outlines 15 0 R \/PageMode \/UseOutlines/);
+  assert.match(objects[15], /\/Type \/Outlines \/First 16 0 R \/Last 18 0 R \/Count 3/);
+  assert.ok(objects[16].includes("/Title (Start \\(A\\)\\\\B) /Parent 15 0 R /Next 17 0 R /Dest [3 0 R /Fit]"));
+  const hex = objects[17].match(/\/Title <FEFF([0-9A-F]+)>/)[1];
+  assert.equal(Buffer.from(hex, "hex").swap16().toString("utf16le"), titles[1]);
+  assert.ok(objects[17].includes("/Parent 15 0 R /Prev 16 0 R /Next 18 0 R /Dest [6 0 R /Fit]"));
+  assert.ok(objects[18].includes("/Parent 15 0 R /Prev 17 0 R /Dest [12 0 R /Fit]"));
+});
+
+test("the PDF writer rejects unsafe names in catalog values, invalid colors and invalid bookmark indices", () => {
+  const { context } = setup([]);
+  for (const options of [{ pageLayout: "Bogus" }, { readingDirection: "/R2L" }, { backgroundColor: "#111" },
+    { pageSize: "bad" }, { marginPt: -1 }, { outlines: [{ title: "X", pageIndex: 1 }] }]) {
+    assert.throws(() => context.buildPdfFromJpegs([photo(20, 30)], options), /Invalid PDF/);
+  }
+});
+
+test("spread splitting respects strict threshold, odd center pixels and reading direction", () => {
+  const { context } = setup([]);
+  const slices = (w, h, opts) => Array.from(context.imageSlices(w, h, { splitSpreads: true, ...opts }),
+    part => [part.x, part.sourceWidth, part.width, part.height]);
+  assert.deepEqual(slices(1200, 1000), [[0, 1200, 1200, 1000]]);
+  assert.deepEqual(slices(1600, 1000), [[0, 800, 800, 1000], [800, 800, 800, 1000]]);
+  assert.deepEqual(slices(1601, 1000, { readingDirection: "R2L" }), [[800.5, 800.5, 800, 999], [0, 800.5, 800, 999]]);
+  assert.equal(slices(2400, 900, { splitSpreads: false }).length, 1);
+});
+
+test("image width is capped after splitting, preserving proportions and never enlarging", () => {
+  const { context } = setup([]);
+  const dims = (w, h, maxImageWidth, splitSpreads) =>
+    Array.from(context.imageSlices(w, h, { maxImageWidth, splitSpreads }), p => [p.width, p.height]);
+  assert.deepEqual(dims(300, 450, 1800), [[300, 450]]);
+  assert.deepEqual(dims(2000, 3000, 1400), [[1400, 2100]]);
+  assert.deepEqual(dims(4800, 3000, 1800, true), [[1800, 2250], [1800, 2250]]);
+  assert.deepEqual(dims(5000, 2500, 0), [[5000, 2500]]);
+});
+
+test("height and extreme ratio filters keep exact cutoffs, 2:1 spreads and pending measurements", () => {
+  const { context } = setup([]);
+  const check = (width, height, filterBanners = true) =>
+    context.passesDimensions({ width, height }, { minimum: 300, minHeight: 100, filterBanners });
+  assert.ok(check(900, 450) && check(450, 100) && check(300, 1500));
+  assert.ok(!check(600, 100) && !check(300, 1501) && !check(400, 99));
+  assert.ok(check(600, 100, false));
+  assert.ok(check(0, 0));
+  assert.ok(!check(299, 400));
+});
+
+test("include and exclude CSS scopes apply to live and parsed HTML, taking priority over unrelated state", () => {
+  const { context } = setup([]);
+  const fake = (name, selectors) => ({
+    localName: "img", getAttribute: attr => attr === "src" ? name + ".jpg" : null,
+    closest: selector => selectors.includes(selector) ? {} : null,
+    getBoundingClientRect: () => ({ width: 700 })
+  });
+  const images = [fake("cover", [".book"]), fake("ui", [".book", ".ad"]), fake("other", [])];
+  context.location = { href: source };
+  context.window = { __DATA__: { images: ["/outside1.jpg", "/outside2.jpg"] } };
+  const doc = Object.assign(context.document, {
+    title: "Scoped", baseURI: source, scripts: [],
+    querySelector: s => { if (s === "[") throw new SyntaxError(); return null; },
+    querySelectorAll: s => s === "picture, img" ? images : []
+  });
+  context.DOMParser = class { parseFromString() { return doc; } };
+  const names = (html, includeSelector, excludeSelector) => Array.from(context.scanPage(
+    source, null, html, false, false, { includeSelector, excludeSelector }).images, i => i.filename);
+  assert.deepEqual(names(null, ".book", ".ad"), ["cover.jpg"]);
+  assert.deepEqual(names("<main>", ".book", ".ad"), ["cover.jpg"]);
+  assert.deepEqual(names("<main>", "[", ".ad"), ["cover.jpg", "other.jpg"]);
+});
+
+test("presets override globals only on an exact host and resetting preserves other sites", () => {
+  const { context } = setup([]);
+  const one = randomUUID(), two = randomUUID();
+  const global = { accent: "amber", theme: "oled", filterBanners: false, minHeight: 200 };
+  const presets = { [one]: { theme: "comic", readingDirection: "R2L" }, [two]: { theme: "light" } };
+  const local = context.resolveSettings(global, presets, one);
+  assert.equal(local.site, true);
+  assert.equal(local.values.theme, "comic");
+  assert.equal(local.values.accent, "amber");
+  assert.equal(local.values.readingDirection, "R2L");
+  const other = context.resolveSettings(global, presets, one + "-other");
+  assert.equal(other.site, false);
+  assert.equal(other.values.theme, "oled");
+  assert.equal(other.values.filterBanners, false);
+  const reset = context.resetPreferences(presets, one);
+  assert.equal(reset.globalSettings.minHeight, 0);
+  assert.equal(reset.globalSettings.theme, "dark");
+  assert.equal(reset.globalSettings.filterBanners, true);
+  assert.equal(reset.sitePresets[two].theme, "light");
+  assert.ok(!Object.hasOwn(reset.sitePresets, one));
+  assert.equal(presets[one].theme, "comic");
+});
+
+test("invalid stored customization values fall back to safe defaults", () => {
+  const { context } = setup([]);
+  const prefs = context.cleanSettings({ backgroundColor: "#oops", format: "exe", theme: "new", minHeight: -1,
+    maxImageWidth: 77, quality: "0.5", pageLayout: "Z", padding: 7, splitSpreads: "false", unknown: 1 });
+  assert.deepEqual([prefs.backgroundColor, prefs.format, prefs.theme, prefs.minHeight, prefs.maxImageWidth,
+    prefs.quality, prefs.pageLayout, prefs.padding, prefs.splitSpreads, prefs.unknown],
+    ["#FFFFFF", "pdf", "dark", 0, 0, 0.92, "OneColumn", 3, false, undefined]);
+});
+
+test("template tokens are substituted once and every output path is portable", () => {
+  const { context } = setup([]);
+  const page = { index: 4, url: source, label: "../A\\B {date} | 2" };
+  const job = {
+    size: 8, padding: 4, batch: true, subfolder: "..\\LPT5", collection: "/../2026/..\\Photos",
+    date: "2026-10-03", format: "cbz", filenameTemplate: "{domain}_{collection}_{date}_{index}_{title}"
+  };
+  const result = context.pdfPath(job, page, "Ignored");
+  assert.equal(result, "_LPT5/2026 Photos/" + new URL(source).hostname + "_2026 Photos_2026-10-03_0004_A B {date} 2.cbz");
+  assert.equal(context.pdfPath({ ...job, merge: true, format: "zip" }, page), "_LPT5/2026 Photos.zip");
+  assert.equal(context.pdfPath({ ...job, batch: false, useSubfolder: true, galleryTemplate: "{index} - {title}" }, page),
+    "_LPT5/0004 - A B {date} 2.cbz");
+  assert.equal(context.numberLabel(1, 2, 2), "01");
+  assert.equal(context.numberLabel(1, 108, 2), "001");
+  assert.equal(context.renderFilename("{title}", { title: " ../COM2.pdf " }), "_COM2");
+  const hostile = context.renderFilename("../{title}\\..", { title: "a/b:*?\x00\"<>|\u202e" });
+  assert.equal(hostile, "a b");
+});
+
+test("reordering materializes visible sort order and preserves hidden slots and selections", () => {
+  const { context } = setup([]);
+  const items = ["b", "hidden", "c", "a"].map(url => ({ url }));
+  const list = { items, selected: new Set(["b", "hidden"]), reverse: true };
+  const rows = [items[3], items[0], items[2]].map(item => ({ item }));
+  assert.ok(context.reorderVisible(list, rows, 0, 2));
+  assert.deepEqual(Array.from(list.items, entry => entry.url), ["b", "hidden", "c", "a"]);
+  assert.equal(list.reverse, false);
+  assert.ok(list.manual);
+  assert.deepEqual([...list.selected], ["b", "hidden"]);
+  assert.equal(context.reorderVisible(list, rows, 0, -1), false);
+});
+
+function zipContext() {
+  const context = vm.createContext({ TextEncoder, Uint8Array, Blob, Uint32Array, DataView, ArrayBuffer });
+  vm.runInContext(readFileSync(join(__dirname, "..", "zip-builder.js"), "utf8"), context);
+  return context;
+}
+
+// Extract using offsets and lengths from the central directory. Recompute
+// the checksum bit by bit instead of reusing the writer's lookup table.
+function extractStored(data) {
+  const u32 = p => data.readUInt32LE(p), u16 = p => data.readUInt16LE(p);
+  const end = data.length - 22;
+  assert.equal(u32(end), 0x06054b50);
+  let pos = u32(end + 16), offset = 0;
+  const result = [];
+  const start = pos;
+  assert.equal(pos + u32(end + 12), end);
+  for (let i = 0; i < u16(end + 10); i++) {
+    assert.equal(u32(pos), 0x02014b50);
+    assert.equal(u32(pos + 42), offset);
+    assert.equal(u32(offset), 0x04034b50);
+    assert.equal(u16(pos + 8), 0x0800);
+    assert.equal(u16(pos + 10), 0);
+    assert.deepEqual(data.subarray(offset + 4, offset + 30), data.subarray(pos + 6, pos + 32));
+    const len = u16(pos + 28), size = u32(pos + 20);
+    assert.equal(size, u32(pos + 24));
+    const name = data.toString("utf8", pos + 46, pos + 46 + len);
+    assert.equal(name, data.toString("utf8", offset + 30, offset + 30 + len));
+    const first = offset + 30 + len + u16(offset + 28);
+    const bytes = data.subarray(first, first + size);
+    let crc = 0xffffffff;
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    assert.equal((~crc) >>> 0, u32(pos + 16));
+    result.push({ name, bytes });
+    offset = first + size;
+    pos += 46 + len + u16(pos + 30) + u16(pos + 32);
+  }
+  assert.equal(offset, start);
+  assert.equal(pos, end);
+  return result;
+}
+
+test("CRC-32 standard vector and ZIP extraction with UTF-8 nested paths and Blob parts", async () => {
+  const { buildZip, crc32 } = zipContext();
+  assert.equal(crc32(Buffer.from("123456789")), 0xcbf43926);
+  assert.equal(crc32(new Uint8Array()), 0);
+  const names = ["001 - نشرة 🎨/001.jpg", "002 - 絵/002.jpg"];
+  const archive = buildZip([{ name: names[0], bytes: jpeg },
+    { name: names[1], bytes: new Blob([jpeg]), crc32: crc32(jpeg) }]);
+  assert.equal(archive.type, "application/zip");
+  const entries = extractStored(Buffer.from(await archive.arrayBuffer()));
+  assert.deepEqual(entries.map(e => e.name), names);
+  assert.ok(entries.every(e => e.bytes.equals(jpeg)));
+  for (const name of ["../bad", "/absolute", "C:/bad", "a\\b", "a//b"]) {
+    assert.throws(() => buildZip([{ name, bytes: jpeg }]), /archive path/);
+  }
+  assert.throws(() => buildZip(new Array(65535)), /ZIP limit/);
+});
+
+test("CBZ naming is ordered for single galleries and merged collections", async () => {
+  const { context } = setup([]);
+  vm.runInContext(readFileSync(join(__dirname, "..", "zip-builder.js"), "utf8"), context);
+  const items = [{ title: "Start", index: 1, pages: [photo(300, 8), photo(300, 8)] },
+    { title: "..\\Next?", index: 2, pages: [photo(300, 8)] }];
+  const single = context.makeOutput({ format: "cbz" }, items.slice(0, 1));
+  assert.equal(single.type, "application/vnd.comicbook+zip");
+  assert.deepEqual(extractStored(Buffer.from(await single.arrayBuffer())).map(e => e.name), ["001.jpg", "002.jpg"]);
+  const merged = context.makeOutput({ format: "zip", size: 2, padding: 2, merge: true }, items);
+  assert.deepEqual(extractStored(Buffer.from(await merged.arrayBuffer())).map(e => e.name),
+    ["01 - Start/01.jpg", "01 - Start/02.jpg", "02 - Next/01.jpg"]);
+});
+
+test("subfolder tokens render once in one safe component, including for merged output", () => {
+  const { context } = setup([]);
+  const page = { index: 1, url: source, label: "Page" };
+  const job = { batch: true, size: 2, collection: "Prints", date: "2026-12-22",
+    subfolder: "../{collection}: {date}", merge: true, mergedTemplate: "{collection} ({domain})" };
+  assert.equal(context.pdfPath(job, page), "Prints 2026-12-22/Prints (" + new URL(source).hostname + ").pdf");
+  assert.equal(context.pdfPath({ ...job, collection: "{date}", subfolder: "{collection}", merge: false }, page),
+    "{date}/{date}/001 - Page.pdf");
+  assert.equal(context.pdfPath({ ...job, subfolder: "../.." }, page).split("/")[0], "WebGalleryPDF");
+});
+
+test("a single-gallery template cannot inherit a previous queue's collection name", () => {
+  const { context } = setup([]);
+  const state = vm.runInContext("state", context);
+  state.source = { url: source, title: "Volume", collectionTitle: "Gallery heading", view: "images" };
+  context.document.getElementById("collection").value = "Other queue";
+  const job = context.captureJob();
+  job.galleryTemplate = "{index} - {collection} - {title}";
+  assert.equal(context.pdfPath(job, job.pages[0]), "001 - Gallery heading - Volume.pdf");
+});
