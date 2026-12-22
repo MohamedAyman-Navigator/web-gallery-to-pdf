@@ -4,7 +4,7 @@
  * Runs unchanged in the tab's MAIN world or against an inert copy of a queued
  * page. Keep all DOM helpers local so injection needs no page-side libraries.
  */
-function scanPage(pageUrl, linkFilter = null, html = null) {
+function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true) {
   const live = html === null;
   if (live && location.href !== pageUrl) return null;
   const doc = live ? document : new DOMParser().parseFromString(html, "text/html");
@@ -79,6 +79,10 @@ function scanPage(pageUrl, linkFilter = null, html = null) {
     return /^\d+$/.test(raw) && Number(raw) <= 1000000 ? Number(raw) : 0;
   }
 
+  // Only the live tab has layout. Filter each occurrence before deduplication
+  // so a thumbnail in the header cannot hide the same URL in the gallery.
+  const uiContainers = '[class*="avatar" i], [class*="comment" i], [id*="comment" i], header, footer, nav';
+  const hidden = new Set();
   for (const node of doc.querySelectorAll("picture, img")) {
     const picture = node.localName === "picture";
     if (!picture && node.closest("picture")) continue;
@@ -97,8 +101,9 @@ function scanPage(pageUrl, linkFilter = null, html = null) {
     const src = resolve(img.getAttribute("src"), true);
     const layoutWidth = dimension(img, "width");
     const layoutHeight = dimension(img, "height");
+    const naturalWidth = img.naturalWidth || 0;
     const activeCandidate = candidates.some(candidate => candidate.url === current);
-    const intrinsic = activeCandidate ? img.naturalWidth || 0 : 0;
+    const intrinsic = activeCandidate ? naturalWidth : 0;
     // A low-resolution fallback may be smaller than its layout box. Avoid
     // discarding a larger, still-unloaded density candidate on that basis.
     const densityBase = Math.max(intrinsic, layoutWidth);
@@ -107,22 +112,32 @@ function scanPage(pageUrl, linkFilter = null, html = null) {
     const url = best?.url || original || lazy || current || src;
     if (!url) continue;
 
+    if (live && ignoreUi) {
+      const renderedWidth = img.getBoundingClientRect().width;
+      const uiUrl = !url.startsWith("data:") && /avatar|profile|emoji|icon/i.test(url);
+      if (renderedWidth < 120 || img.closest(uiContainers) || uiUrl) {
+        if (!found.has(url)) hidden.add(url);
+        continue;
+      }
+      hidden.delete(url);
+    }
+
     // naturalWidth on responsive images is density-corrected. A lazy image
     // may still show a one-pixel placeholder, unrelated to the chosen URL.
-    const loaded = current === url && img.naturalWidth && img.naturalHeight;
+    const loaded = current === url && naturalWidth && img.naturalHeight;
     const exact = !!loaded && !best;
     const scale = best?.density || 1;
     const lazySource = (url === lazy || url === original) && url !== src;
     let width = best?.width || dimension(img, "data-width");
     let height = dimension(img, "data-height");
     if (exact) {
-      width = img.naturalWidth;
+      width = naturalWidth;
       height = img.naturalHeight;
     } else if (!width && !lazySource) {
-      width = Math.round((loaded ? img.naturalWidth : densityBase) * scale);
+      width = Math.round((loaded ? naturalWidth : densityBase) * scale);
     }
     if (!height && width) {
-      const ratio = loaded ? img.naturalHeight / img.naturalWidth : layoutHeight / layoutWidth;
+      const ratio = loaded ? img.naturalHeight / naturalWidth : layoutHeight / layoutWidth;
       if (Number.isFinite(ratio) && ratio > 0) height = Math.round(width * ratio);
     }
 
@@ -137,7 +152,7 @@ function scanPage(pageUrl, linkFilter = null, html = null) {
       if (exact || !prior.width) Object.assign(prior, { width, height, exact });
     }
   }
-  return { title, images: [...found.values()] };
+  return { title, images: [...found.values()], hiddenCount: hidden.size };
 }
 
 function meetsWidth(image, minimum) {
@@ -499,6 +514,9 @@ function renderList() {
     } else if (state.scanning) {
       title = "Scanning your page…";
       hint = "";
+    } else if (state.source?.hiddenCount) {
+      title = "No images match these filters";
+      hint = "Uncheck “Ignore avatars & small UI images” or lower the minimum width.";
     } else if (state.source) {
       title = list.items.length ? "No images match this width" : "No images detected";
       hint = list.items.length ? "Lower the minimum width or check image sizes." :
@@ -603,7 +621,7 @@ function render() {
   $("pageInfo").hidden = batch || !source;
   $("queueTools").hidden = !batch;
   $("outputOptions").hidden = !batch;
-  $("saveOptions").hidden = batch;
+  $("galleryOptions").hidden = batch;
   $("scanLinks").disabled = $("addUrls").disabled = state.linking;
   $("exportText").textContent = batch ? "Export Selected Pages" : "Export Gallery to PDF";
   $("tip").textContent = batch ? "One PDF per page in WebGalleryPDF under Downloads." :
@@ -611,6 +629,8 @@ function render() {
   if (!batch && source) {
     $("host").textContent = new URL(source.url).hostname;
     $("pageTitle").textContent = $("pageTitle").title = source.title;
+    $("hiddenCount").hidden = !source.hiddenCount;
+    $("hiddenCount").textContent = `${source.hiddenCount} hidden`;
     const pending = state.gallery.items.some(image => !image.exact);
     $("check").hidden = $("sizeNote").hidden = !pending;
     $("check").disabled = measuring || state.scanning;
@@ -700,7 +720,7 @@ async function readTab(linkFilter = null) {
     target: { tabId: tab.id },
     world: "MAIN",
     func: scanPage,
-    args: [tab.url, linkFilter]
+    args: [tab.url, linkFilter, null, $("ignoreUi").checked]
   });
   return frame?.result ? { ...frame.result, url: tab.url, id: tab.id } : null;
 }
@@ -739,7 +759,9 @@ function scheduleScan(delay = 0) {
       }
     }
     state.gallery = list;
-    state.source = page ? { url: page.url, id: page.id, title: page.title } : null;
+    state.source = page ? {
+      url: page.url, id: page.id, title: page.title, hiddenCount: page.hiddenCount
+    } : null;
     if (state.mode === "gallery") {
       message();
       if (!same) {
@@ -873,6 +895,12 @@ $("rescan").addEventListener("click", () => {
   scheduleScan();
 });
 $("check").addEventListener("click", checkSizes);
+$("ignoreUi").addEventListener("change", () => {
+  $("range").value = "";
+  $("list").scrollTop = 0;
+  message();
+  scheduleScan();
+});
 $("minimum").addEventListener("input", () => {
   $("range").value = "";
   message();

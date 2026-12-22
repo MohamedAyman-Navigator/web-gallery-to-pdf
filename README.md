@@ -2,7 +2,7 @@
 
 **[Download Latest Release](https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/latest)**
 
-Under **Assets**, download `web-gallery-to-pdf-v1.0.0.zip`. **Code → Download ZIP** and the **Source code** links provide repository snapshots. The release asset is ready to unpack and load.
+Under **Assets**, download `web-gallery-to-pdf-v1.0.1.zip`. **Code → Download ZIP** and the **Source code** links provide repository snapshots. The release asset is ready to unpack and load.
 
 Web Gallery to PDF is a zero-dependency Manifest V3 extension for Chrome, Edge, and Brave. Turn a gallery, illustrated guide, portfolio, or public-domain archive into PDFs directly in the browser. No package manager, build step, external libraries, or PDF upload service is required.
 
@@ -21,6 +21,7 @@ Click the extension icon to open the Side Panel. **Leave the panel open during e
 
 - Open an HTTP or HTTPS page. The panel follows the active tab while idle. Choose **Rescan Page** after loading more images.
 - The scanner checks standard image and picture elements, high-resolution `srcset` candidates, `data-src` and `data-original`. Repeated URLs appear once in document order.
+- **Ignore avatars & small UI images** is on by default. It hides images displayed under 120 CSS pixels wide, even when the original is large. It also hides images in avatars, comments, headers, footers and navigation, and URLs containing `avatar`, `profile`, `emoji` or `icon`. Uncheck it to rescan immediately. Set **Minimum Width** to 0 as well to see every supported image.
 - **Minimum Width** starts at 300 pixels. Set it to 0 to include small images. **Check sizes** measures uncertain images before selection. The exporter checks actual dimensions again when decoding.
 - Use the checkboxes, **Select All**, **Clear** or **Range Filter**. For example, `1-10, 15` selects the first ten entries and entry 15. **Reverse Order** changes export order without renumbering the list.
 - Choose JPEG quality and **Export Gallery to PDF**. Turn off **Ask where to save** to use the browser's downloads folder.
@@ -37,7 +38,7 @@ The extension converts browser-decodable images, including JPEG, PNG, WebP and A
 
 ### Missing and small images
 
-In either mode, an image returning HTTP 404 or 410 gets one fresh retry. If it is still missing, **Activity** lists its URL and shows how many images were saved and skipped. The PDF keeps the remaining images in order. Images narrower than **Minimum Width** are silently excluded using their decoded size, even when the HTML lists a different width. A page with no usable images produces no PDF.
+In either mode, an image returning HTTP 404 or 410 gets one fresh retry. If it is still missing, **Activity** lists its URL and shows how many images were saved and skipped. The PDF keeps the remaining images in order. Images narrower than **Minimum Width** are silently excluded after decoding. Batch Queue uses the actual image width even when the HTML gives a different size. The Gallery checkbox only applies to the active tab, where the browser can measure the layout. A page with no usable images produces no PDF.
 
 An HTTP 403, 429 or 503 stops that page and leaves it available for **Retry Failed**. This prevents an incomplete download when a site restricts access or limits requests. The rest of the queue continues.
 

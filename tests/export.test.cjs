@@ -206,7 +206,8 @@ test("range positions and Windows-safe paths", () => {
 test("scanner selects the largest srcset and keeps unknown widths until decoding", () => {
   const { context } = setup([]);
   const image = attributes => ({
-    localName: "img", getAttribute: key => attributes[key], closest: () => null
+    localName: "img", getAttribute: key => attributes[key], closest: () => null,
+    getBoundingClientRect: () => ({ width: 320 })
   });
   const nodes = [
     image({ srcset: "preview.png 120w, full.png 1440w", src: "preview.png" }),
@@ -220,6 +221,88 @@ test("scanner selects the largest srcset and keeps unknown widths until decoding
   const items = context.scanPage(url).images.filter(item => context.meetsWidth(item, 300));
   assert.deepEqual(Array.from(items, image => [image.filename, image.width]),
     [["full.png", 1440], ["retina.png", 300], ["large.jpg", 0]]);
+});
+
+function scanGallery(entries, ignoreUi) {
+  const { context } = setup([]);
+  const url = "https://example.test/gallery/";
+  const nodes = entries.map(({ src, rendered = 500, container, alt }) => ({
+    localName: "img", currentSrc: new URL(src, url).href, naturalWidth: 500, naturalHeight: 750,
+    getAttribute: key => ({ src, alt })[key],
+    getBoundingClientRect: () => ({ width: rendered }),
+    closest: selector => selector.split(/,\s*/).includes(container) ? {} : null
+  }));
+  context.location = { href: url };
+  Object.assign(context.document, { title: "Photos", baseURI: url, querySelectorAll: () => nodes });
+  return context.scanPage(url, null, null, ignoreUi);
+}
+
+test("Gallery checks the rendered width separately from the 500px source", () => {
+  const entries = [
+    { src: "headshot.jpg", rendered: 48 },
+    { src: "hidden.jpg", rendered: 0 },
+    { src: "small.jpg", rendered: 119.9 },
+    { src: "boundary.jpg", rendered: 120 }
+  ];
+  const result = scanGallery(entries);
+  assert.equal(result.hiddenCount, 3);
+  assert.deepEqual(Array.from(result.images, item => [item.filename, item.width, item.height]),
+    [["boundary.jpg", 500, 750]]);
+  assert.equal(scanGallery(entries, false).images.length, 4);
+});
+
+test("Gallery skips avatar, comment, navigation and UI URL matches only while enabled", () => {
+  const containers = ['[class*="avatar" i]', '[class*="comment" i]', '[id*="comment" i]',
+    "header", "footer", "nav"];
+  const entries = containers.map((container, index) => ({ container, src: index + ".jpg" }));
+  for (const src of ["AvAtAr.png", "user/PROFILE.jpg", "Emoji.png", "action-iCon.jpg"]) {
+    entries.push({ src });
+  }
+  entries.push({ src: "photo.jpg" });
+  assert.deepEqual(Array.from(scanGallery(entries).images, item => item.filename), ["photo.jpg"]);
+  const raw = scanGallery(entries, false);
+  assert.equal(raw.images.length, entries.length);
+  assert.equal(raw.hiddenCount, 0);
+});
+
+test("an excluded duplicate cannot replace a full-size gallery image or change its order", () => {
+  const result = scanGallery([
+    { src: "print.jpg", container: "header", alt: "Header" },
+    { src: "first.jpg", alt: "First" },
+    { src: "print.jpg", alt: "Print" },
+    { src: "print.jpg", rendered: 60, alt: "Thumbnail" }
+  ]);
+  assert.deepEqual(Array.from(result.images, image => image.alt), ["First", "Print"]);
+  assert.equal(result.hiddenCount, 0);
+});
+
+test("batch HTML has no rendered size and ignores the live Gallery checkbox", () => {
+  const { context } = setup([]);
+  const image = {
+    localName: "img", getAttribute: key => key === "src" ? "profile.jpg" : null,
+    closest: () => null, getBoundingClientRect() { assert.fail("Cannot measure an inert document"); }
+  };
+  context.DOMParser = class {
+    parseFromString() {
+      return { title: "Album", querySelector: () => null, querySelectorAll: () => [image] };
+    }
+  };
+  const result = context.scanPage("https://example.test/", null, "<img>", true);
+  assert.equal(result.images[0].filename, "profile.jpg");
+  assert.equal(result.hiddenCount, 0);
+});
+
+test("batch skips a repeated 404, omits a decoded pixel silently and saves the valid image", async () => {
+  const { run, job, calls, downloads } = setup([200, 404, 404, 200]);
+  const log = await run(["tiny", "broken", "good"], true);
+  const url = "https://example.test/broken";
+  assert.deepEqual(calls.filter(call => call[0] === url), [[url, "default"], [url, "reload"]]);
+  assert.ok(log.includes("Saved (1 image, 1 skipped: HTTP 404)"));
+  assert.ok(log.includes(url));
+  assert.doesNotMatch(log, /tiny/);
+  assert.equal(job.failed.size, 0);
+  assert.equal(downloads.length, 1);
+  await checkPdf(downloads[0], 1);
 });
 
 test("a missing HTML document is a failed page, never a skippable image", async () => {

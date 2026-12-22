@@ -43,7 +43,7 @@
       border: 1px solid #36454e; border-radius: 8px; padding: 7px 9px; background: #12181d;
     }
     button { justify-content: center; background: #202a31; font-size: 12px; font-weight: 600; white-space: nowrap; }
-    button, select, input[type="checkbox"], .entry label, #saveOptions { cursor: pointer; }
+    button, select, input[type="checkbox"], .entry label, #galleryOptions label { cursor: pointer; }
     button:hover:enabled, select:hover, textarea:hover, input:not([type="checkbox"]):hover { border-color: #729098; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     :disabled { opacity: .46; cursor: default; }
@@ -125,7 +125,9 @@
     footer, #settings { display: grid; gap: 10px; }
     footer { border-top: 1px solid var(--line); }
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-    .grid label, #saveOptions, #measuring { font-size: 12px; color: #c0cfd9; font-weight: 500; }
+    #galleryOptions { display: grid; gap: 7px; }
+    #hiddenCount { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .grid label, #galleryOptions, #measuring { font-size: 12px; color: #c0cfd9; font-weight: 500; }
     .grid input, .grid select { display: block; width: 100%; margin-top: 4px; height: 35px; font-size: 13px; color: var(--light); }
     footer button { width: 100%; min-height: 39px; font-size: 13px; }
     .primary { background: var(--accent); border-color: transparent; font-weight: 700; color: #0b241f; }
@@ -265,7 +267,14 @@
           </select>
         </label>
       </div>
-      <label class="row" id="saveOptions"><input type="checkbox" id="saveAs" checked>Ask where to save</label>
+      <div id="galleryOptions">
+        <label class="row" title="Hide images shown under 120px wide, avatars, comments, and navigation images">
+          <input type="checkbox" id="ignoreUi" checked>
+          <span>Ignore avatars &amp; small UI images</span>
+          <span id="hiddenCount" hidden></span>
+        </label>
+        <label class="row"><input type="checkbox" id="saveAs" checked>Ask where to save</label>
+      </div>
       <button id="export" class="primary">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         <span id="exportText">Export Gallery to PDF</span>
