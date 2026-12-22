@@ -2,7 +2,7 @@
 
 **[Download Latest Release](../../releases/latest)**
 
-Under **Assets**, download `web-gallery-to-pdf-v1.2.0.zip`. Choose the release asset for installation. **Code → Download ZIP** and the **Source code** links contain repository snapshots.
+Under **Assets**, download `web-gallery-to-pdf-v1.2.1.zip`. Choose the release asset for installation. **Code → Download ZIP** and the **Source code** links contain repository snapshots.
 
 Export a gallery as one PDF or select items on an index page to save one PDF per linked page. Use it for illustrated guides, portfolios and public-domain archives. This Manifest V3 extension runs in the side panel of Chrome, Edge and Brave. It needs no external libraries, build step or PDF service.
 
@@ -52,6 +52,8 @@ The DOM scanner checks image and picture elements, high-resolution `srcset` cand
 ## How multi-page exports work
 
 Both collection views save one PDF per selected page in display order. If you select items 4 and 12, the files might be `001 - Part 4.pdf` and `002 - Part 12.pdf`. Names use the cleaned link label, falling back to the page title for pasted or unlabeled URLs. The default delay is two seconds between pages.
+
+Queued exports skip images in hidden sections, navigation menus and page-wide headers and footers. They keep photos in article headers. This also prevents hidden menu images from blocking the fallback on a page that needs JavaScript.
 
 **Use background tab fallback for JS-rendered pages** is checked by default. The queue reads each page's HTML and embedded JSON first. If the page needs JavaScript or no usable images remain, the extension opens one inactive tab, waits for rendering, scans again and closes it before downloading the images. The page runs its normal scripts in this tab and may appear in browser history. Disable the option to use only the fetched HTML.
 

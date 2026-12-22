@@ -377,15 +377,25 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
     return /^\d+$/.test(raw) && Number(raw) <= 1000000 ? Number(raw) : 0;
   }
 
-  // Only the live tab has layout. Filter each occurrence before deduplication
-  // so a thumbnail in the header cannot hide the same URL in the gallery.
-  const uiContainers = '[class*="avatar" i], [class*="comment" i], [id*="comment" i], header, footer, nav';
+  // A queued page has no reliable layout. Large menu images can otherwise
+  // become PDF pages or prevent the temporary tab from rendering a viewer.
+  const queued = !live || renderedBatch;
+  const navigation = 'nav, [role="navigation"], [role="menu"], [role="menubar"], [hidden]';
+  const landmarks = 'header, footer, [role="banner"], [role="contentinfo"]';
+  const uiContainers = '[class*="avatar" i], [class*="comment" i], [id*="comment" i]' +
+    (queued ? "" : ", header, footer, nav");
   const hidden = new Set();
   let contentImages = 0;
   for (const node of doc.querySelectorAll("picture, img")) {
     const picture = node.localName === "picture";
     if (!picture && node.closest("picture")) continue;
     const img = picture ? node.querySelector("img") || node : node;
+    if (queued) {
+      // Check each occurrence before deduplication. Article headers may
+      // contain the main photograph, even if a menu uses the same URL.
+      if (img.closest(navigation)) continue;
+      if (img.closest(landmarks) && !img.closest('article, main, [role="main"]')) continue;
+    }
     const sources = picture ? [...node.querySelectorAll("source"), img] : [img];
     const candidates = [];
     for (const source of sources) {
