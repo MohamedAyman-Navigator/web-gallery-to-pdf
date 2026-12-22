@@ -575,3 +575,197 @@ test("closing the side panel interrupts a pending fetch and retires its Referer 
     /aborted/i);
   assert.equal(rules.size, 0);
 });
+
+// A saved scan must contain serializable entries only. Simulate sibling cards
+// and unrelated link lists without installing a DOM library.
+function collectionFixture(context, { heading = "   Field   Notes ", images = [], extra = [] } = {}) {
+  const main = { localName: "main" };
+  const region = (localName, inMain) => ({
+    localName, parentElement: inMain ? main : null,
+    matches: selector => selector.split(", ").includes(localName),
+    closest: selector => inMain && selector.includes("main") ? main : null
+  });
+  const list = region("ol", true);
+  const links = [];
+  const add = (parentElement, href, textContent) => links.push({
+    localName: "a", parentElement, textContent,
+    getAttribute: attr => attr === "href" ? href : null
+  });
+  for (const [kind, count] of [["user", 51], ["character", 39], ["folder", 29]]) {
+    const parent = region("ul", false);
+    for (let i = 1; i <= count; i++) add(parent, "/" + kind + "/" + i, kind + " " + i);
+  }
+  for (let i = 13; i >= 1; i--) {
+    const card = { localName: "li", parentElement: list };
+    add(card, "/section/24958/" + i, " Part   " + i + " · 32 pages · 2026-12-08 | New ");
+  }
+  const h1 = heading && { localName: "h1", textContent: heading };
+  context.location = { href: source };
+  context.window = { __DATA__: { images } };
+  Object.assign(context.document, {
+    baseURI: source, title: "  Default   Title | Library  ",
+    querySelector: selector => selector.includes("main h1") ? h1 : null,
+    querySelectorAll: selector => selector === "a[href]" ? links.concat(extra) : []
+  });
+  return context.scanPage(source, "");
+}
+
+test("the 132-link index selects exactly the 13 sibling items and uses the main heading", () => {
+  const { context } = setup([]);
+  const { batch } = vm.runInContext("state", context);
+  const scan = collectionFixture(context);
+  assert.equal(scan.links.length, 132);
+  assert.equal(scan.collection.prefix, "/section/24958/");
+  assert.equal(scan.collection.strong, true);
+  assert.equal(scan.collection.descending, true);
+  context.mergeQueue(batch, scan.links, scan);
+  assert.equal(batch.name, "Field Notes");
+  assert.equal(batch.items.length, 132);
+  assert.equal(batch.focused, true);
+  assert.equal(batch.selected.size, 13);
+  const visible = context.queueRows(batch, "asc");
+  assert.deepEqual(Array.from(visible, item => item.label),
+    Array.from({ length: 13 }, (_, i) => "Part " + (i + 1)));
+  assert.ok(visible.every(item => batch.selected.has(item.url)));
+  assert.equal(context.scanPage(source).collection.items.length, 13);
+  batch.focused = false;
+  assert.equal(context.queueRows(batch, "added").length, 132);
+  assert.equal(collectionFixture(context, { heading: "" }).collectionTitle, "Default Title");
+});
+
+test("direct sibling links lose metadata and keep numeric titles in reading order", () => {
+  const { context } = setup([]);
+  const parentElement = { localName: "div" };
+  const labels = ["Part #5 (24 pages) · [NEW]", "Part 4 Dec 8, 2026 · [31 images]",
+    "Chapter 3 — 12/08/2026", "Issue 2 | 9 pages ·", "01", "Overview"];
+  const anchors = labels.map((textContent, i) => ({
+    localName: "a", textContent, parentElement,
+    getAttribute: name => name === "href" ? "/set/" + i : null
+  }));
+  context.location = { href: source };
+  Object.assign(context.document, {
+    title: "Illustrations", baseURI: source,
+    querySelectorAll: selector => selector === "a[href]" ? anchors : []
+  });
+  const result = context.scanPage(source, "");
+  const items = context.linkedList(result.collection).items;
+  assert.deepEqual(Array.from(items, item => item.label),
+    ["01", "Issue 2", "Chapter 3", "Part 4", "Part #5"]);
+});
+
+test("a matching path outside the winning list never enters its selection", () => {
+  const { context } = setup([]);
+  const { batch } = vm.runInContext("state", context);
+  const extra = [14, 15, 16].map(i => ({
+    textContent: "Part " + i, getAttribute: () => "/section/24958/" + i,
+    closest: selector => i === 14 ? null : selector.includes(i === 15 ? "sidebar" : "comment")
+  }));
+  const scan = collectionFixture(context, { extra });
+  context.mergeQueue(batch, scan.links, scan);
+  assert.equal(batch.items.length, 133);
+  assert.equal(context.queueRows(batch, "asc").length, 13);
+  assert.equal(batch.selected.has(base + "section/24958/14"), false);
+  const filtered = context.scanPage(source, "/user/");
+  context.mergeQueue(batch, filtered.links, filtered);
+  assert.equal(batch.focused, false);
+  assert.ok(!Array.from(batch.selected).some(url => url.includes("/user/")));
+});
+
+test("Select All, Clear, ranges and reverse affect only visible items and filenames start at 001", () => {
+  const { context } = setup([]);
+  const state = vm.runInContext("state", context);
+  state.mode = "batch";
+  const scan = collectionFixture(context);
+  const list = state.batch;
+  context.mergeQueue(list, scan.links, scan);
+  const input = id => context.document.getElementById(id);
+  input("collection").value = list.name;
+  input("batchOrder").value = "asc";
+  const hidden = list.items[0].url;
+  list.selected.add(hidden);
+  const select = indices => context.updateVisibleSelection(list.selected, context.listing(), indices);
+  select(new Set());
+  assert.deepEqual([...list.selected], [hidden]);
+  select(new Set(Array.from(context.listing(), row => row.index)));
+  assert.equal(list.selected.size, 14);
+  list.reverse = true;
+  select(context.parseRange("2, 5-6", 13));
+  assert.ok(list.selected.has(hidden));
+  assert.equal(list.selected.size, 4);
+  const job = context.captureJob();
+  assert.deepEqual(Array.from(job.pages, page => context.pdfPath(job, page, "Generic title")), [
+    "WebGalleryPDF/Field Notes/001 - Part 12.pdf",
+    "WebGalleryPDF/Field Notes/002 - Part 9.pdf",
+    "WebGalleryPDF/Field Notes/003 - Part 8.pdf"
+  ]);
+  job.failed.add(2);
+  assert.equal(context.failedPages(job)[0].index, 2);
+  list.focused = false;
+  list.reverse = false;
+  assert.equal(context.queueRows(list, "added")[0].url, hidden);
+});
+
+test("two measured embedded thumbnails plus one cover open the linked list in Gallery", async () => {
+  const { context, calls, rules, activeRules } = setup([200, 200]);
+  collectionFixture(context, { images: ["/a.png", "/b.png", "/c.png", "/d.png"] });
+  const page = context.scanPage(source);
+  assert.equal(page.source, "embedded");
+  assert.ok(page.images.every(item => !item.width));
+  context.Image = class {
+    async decode() { this.naturalWidth = 220; this.naturalHeight = 290; }
+    removeAttribute() {}
+  };
+  await context.probeImages(page.images, source, new AbortController().signal);
+  assert.deepEqual(calls.map(call => call[0]), [base + "a.png", base + "b.png"]);
+  assert.ok(activeRules.every(rule => rule.action.requestHeaders[0].value === base));
+  assert.equal(rules.size, 0);
+  assert.deepEqual(Array.from(page.images, item => item.width), [220, 220, 0, 0]);
+  const state = vm.runInContext("state", context);
+  state.source = page;
+  state.sources = {
+    embedded: context.galleryList(page.images), dom: context.galleryList([{ width: 610, url: base + "cover" }])
+  };
+  state.linked = context.linkedList(page.collection);
+  context.updateGalleryChoice();
+  assert.equal(context.isLinked(), true);
+  assert.equal(context.listing().length, 13);
+  assert.equal(context.listing()[0].item.label, "Part 1");
+  const job = context.captureJob();
+  assert.ok(job.linked && job.batch && !job.saveAs);
+  assert.equal(job.pages[0].url, base + "section/24958/1");
+  state.source.viewPreference = "images";
+  context.updateGalleryChoice();
+  assert.equal(context.isLinked(), false);
+  assert.equal(context.listing()[0].item.url, base + "cover");
+  assert.equal(context.captureJob().batch, false);
+});
+
+test("a full gallery keeps single-PDF mode and the width threshold controls the choice", () => {
+  const { context } = setup([]);
+  const collection = { strong: true };
+  const choose = (widths, minimum, group = collection) => context.galleryChoice({
+    dom: { items: widths.map(width => ({ width })) }
+  }, group, minimum).view;
+  assert.equal(choose([800, 600, 1000], 300), "images");
+  assert.equal(choose([800, 600], 300), "linked");
+  assert.equal(choose([800, 600, 200, 180, 220, 110, 1000], 300), "linked");
+  assert.equal(choose([300, 300, 300], 300), "images");
+  assert.equal(choose([300, 300, 300], 301), "linked");
+  assert.equal(choose([110, 110, 110], 300, null), "images");
+  assert.equal(context.galleryChoice({
+    embedded: { items: [{ width: 800 }, { width: 950 }, { width: 0 }] }, dom: { items: [] }
+  }, collection, 300).view, "images");
+});
+
+test("an all-small batch reports the largest decoded width, ignoring layout estimates", async () => {
+  const { context, run, downloads, job } = setup([200, 200]);
+  const widths = [220, 64];
+  context.Image = class {
+    async decode() { this.naturalWidth = widths.shift(); this.naturalHeight = 25; }
+    removeAttribute() {}
+  };
+  const log = await run(["large-thumbnail", "small-thumbnail"], true);
+  assert.match(log, /No images met the 300px minimum \(largest found: 220px\)\. Lower Minimum Width/);
+  assert.equal(downloads.length, 0);
+  assert.deepEqual([...job.failed], [1]);
+});
