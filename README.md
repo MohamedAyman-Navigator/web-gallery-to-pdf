@@ -35,6 +35,12 @@ The extension converts browser-decodable images, including JPEG, PNG, WebP and A
 
 **Activity** shows progress and the outcome of each page. **Cancel** stops after the current step. **Retry Failed** reprocesses only failures from the last job, keeping the original file numbers.
 
+### Missing and small images
+
+In either mode, an image returning HTTP 404 or 410 gets one fresh retry. If it is still missing, **Activity** lists its URL and shows how many images were saved and skipped. The PDF keeps the remaining images in order. Images narrower than **Minimum Width** are silently excluded using their decoded size, even when the HTML lists a different width. A page with no usable images produces no PDF.
+
+An HTTP 403, 429 or 503 stops that page and leaves it available for **Retry Failed**. This prevents an incomplete download when a site restricts access or limits requests. The rest of the queue continues.
+
 ## Troubleshooting
 
 - **Missing images** — Scroll through lazy-loaded sections, rescan, check sizes, or lower the width threshold. Batch mode reads returned HTML without running page scripts. For JavaScript-rendered galleries, open the page and use Gallery. CSS backgrounds, canvas drawings, embedded frames and page-local blob URLs are outside the scanner's scope.

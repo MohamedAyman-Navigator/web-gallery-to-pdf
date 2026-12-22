@@ -22,7 +22,7 @@ function toDataUrl(buffer, mediaType) {
   return `data:${mediaType};base64,${btoa(parts.join(""))}`;
 }
 
-async function fetchAsset({ type, url }) {
+async function fetchAsset({ type, url, refresh = false }) {
   const target = new URL(url);
   if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) {
     throw new Error("Expected an HTTP or HTTPS URL without embedded credentials.");
@@ -30,10 +30,15 @@ async function fetchAsset({ type, url }) {
   const html = type === "FETCH_HTML";
   const response = await fetch(target.href, {
     credentials: "include",
-    cache: html ? "no-cache" : "default",
+    cache: html ? "no-cache" : refresh ? "reload" : "default",
     signal: AbortSignal.timeout(30000)
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status} from ${target.hostname}.`);
+  if (!response.ok) {
+    return {
+      ok: false, status: response.status,
+      error: `HTTP ${response.status} from ${target.hostname}.`
+    };
+  }
 
   const mime = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (html) {

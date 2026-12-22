@@ -211,11 +211,26 @@ function wait(ms, signal) {
   });
 }
 
+function missingImage(status) {
+  return status === 404 || status === 410;
+}
+
 async function request(type, url, signal) {
   signal.throwIfAborted();
-  const result = await chrome.runtime.sendMessage({ type, url });
+  let result = await chrome.runtime.sendMessage({ type, url });
   signal.throwIfAborted();
-  if (!result?.ok) throw new Error(result?.error || "The browser did not return a response.");
+  // Retry the image once, bypassing any cached "not found" response. Never
+  // treat a missing webpage or a rate limit on the retry as a missing image.
+  if (type === "FETCH_IMAGE" && missingImage(result?.status)) {
+    await wait(400, signal);
+    result = await chrome.runtime.sendMessage({ type, url, refresh: true });
+    signal.throwIfAborted();
+  }
+  if (!result?.ok) {
+    const error = new Error(result?.error || "The browser did not return a response.");
+    error.status = result?.status;
+    throw error;
+  }
   return result;
 }
 
@@ -234,10 +249,13 @@ async function loadImage(item, signal) {
 
 async function makeJpeg(item, job, signal) {
   const image = await loadImage(item, signal);
-  const canvas = document.createElement("canvas");
+  let canvas;
   try {
-    const { width, height } = item;
+    // HTML dimensions may describe the layout or a placeholder. Use the
+    // decoded image in both modes, before allocating a canvas or JPEG bytes.
+    const { naturalWidth: width, naturalHeight: height } = image;
     if (width < job.minimum) return null;
+    canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d", { alpha: false });
@@ -249,7 +267,7 @@ async function makeJpeg(item, job, signal) {
     if (blob?.type !== "image/jpeg") throw new Error("JPEG conversion failed.");
     return { width, height, bytes: new Uint8Array(await blob.arrayBuffer()) };
   } finally {
-    canvas.width = canvas.height = 0;
+    if (canvas) canvas.width = canvas.height = 0;
     image.removeAttribute("src");
   }
 }
@@ -340,7 +358,7 @@ async function exportPage(job, page, row, signal) {
   const gallery = job.batch ? await fetchGallery(page.url, signal) :
     { title: page.label, images: page.images };
   row.name.textContent = gallery.title;
-  const items = gallery.images.filter(item => meetsWidth(item, job.minimum));
+  const items = gallery.images;
   const pages = [];
   try {
     for (const [i, image] of items.entries()) {
@@ -353,13 +371,17 @@ async function exportPage(job, page, row, signal) {
         if (jpeg) pages.push(jpeg);
       } catch (error) {
         signal.throwIfAborted();
-        throw new Error(`Image ${i + 1} (${image.filename}) — ${error.message}`);
+        if (!missingImage(error.status)) {
+          throw new Error(`Image ${i + 1} (${image.filename}) — ${error.message}`);
+        }
+        logSkipped(row, image.url, error.status);
       }
       imageProgress(i + 1, items.length);
     }
 
     if (!pages.length) {
-      throw new Error(gallery.images.length ? "No images meet the minimum width." :
+      if (row.skipped.length) throw new Error(`No valid images remain. ${skipSummary(row)}.`);
+      throw new Error(items.length ? "No images meet the minimum width." :
         "No image sources found in the page HTML.");
     }
     const count = pages.length;
@@ -386,7 +408,8 @@ async function runQueue(job, queue, signal) {
       } else {
         job.saved.add(page.index);
         job.failed.delete(page.index);
-        finishRow(row, "saved", `${count} ${count === 1 ? "image" : "images"}`);
+        const images = `${count} ${count === 1 ? "image" : "images"}`;
+        finishRow(row, "saved", row.skipped.length ? `Saved (${images}, ${skipSummary(row)})` : images);
       }
     } catch (error) {
       if (signal.aborted) {
@@ -631,7 +654,26 @@ function beginRow(job, page, i, count) {
   row.append(details, badge);
   log.append(row);
   if (follow) log.scrollTop = log.scrollHeight;
-  return { row, details, name, badge };
+  return { row, details, name, badge, skipped: [] };
+}
+
+function logSkipped(entry, url, status) {
+  const log = $("log");
+  const follow = nearEnd(log);
+  entry.skipped.push(status);
+  if (!entry.urls) {
+    entry.urls = element("details", "skipped");
+    entry.urls.append(element("summary", "", "Skipped URLs"));
+    entry.urls.open = true;
+    entry.details.append(entry.urls);
+  }
+  entry.urls.append(element("p", "", `HTTP ${status} · ${url}`));
+  if (follow) log.scrollTop = log.scrollHeight;
+}
+
+function skipSummary(entry) {
+  const reasons = [...new Set(entry.skipped)].map(code => `HTTP ${code}`);
+  return `${entry.skipped.length} skipped: ${reasons.join(", ")}`;
 }
 
 function finishRow(entry, state, text) {
@@ -639,7 +681,8 @@ function finishRow(entry, state, text) {
   const follow = nearEnd(log);
   entry.row.dataset.state = state;
   entry.badge.textContent = { saved: "Saved", stopped: "Stopped", failed: "Failed" }[state];
-  entry.details.append(element("p", "", text));
+  if (state === "saved" && entry.skipped.length) entry.badge.textContent = "✓";
+  entry.name.after(element("p", "", text));
   if (follow) log.scrollTop = log.scrollHeight;
 }
 
