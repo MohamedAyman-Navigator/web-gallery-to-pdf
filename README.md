@@ -86,7 +86,7 @@ The gallery and queue examples show the original three-tab panel. [See the new C
 
 ### Recovering a partial export
 
-The recovery controls below are available in the source tree. Load the folder containing this README and `manifest.json` to try them before the next release.
+Already using v1.3.0? If you don't see these controls, [download the updated ZIP](https://github.com/MohamedAyman-Navigator/web-gallery-to-pdf/releases/download/v1.3.0/web-gallery-to-pdf-v1.3.0.zip), replace the files in your unpacked folder and click **Reload** on the extension card.
 
 **Skip failed images & save partial PDF** is on by default in **Customize → Export**, **Batch Queue** and **Linked collection**. The label changes to **CBZ** or **ZIP** with the format. The same preference applies to single galleries, separate files and merges. Turn it off to require every requested image to succeed.
 
