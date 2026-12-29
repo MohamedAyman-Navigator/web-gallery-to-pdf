@@ -145,6 +145,11 @@ progress::-webkit-progress-value { background: var(--accent); border-radius: 6px
 #log p { margin-top: 4px; }
 #log .skipped { margin-top: 6px; color: var(--warn); font-size: 12px; }
 #log .skipped summary { cursor: pointer; }
+#log .retryItem { margin-top: 8px; padding: 5px 9px; }
+#log [data-warning] .result { color: var(--warn); }
+#log [data-warning]:is([data-state="saved"], [data-state="ready"]) .badge {
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+}
 #log .skipped p { user-select: text; font-size: 11px; color: var(--muted); }
 #log .badge, #errors {
   border-radius: 5px; font-size: 11px; font-weight: 650; padding: 3px 7px;
@@ -237,7 +242,7 @@ header h1 { min-width: 0; }
 .entry:has(.thumb) label { padding-block: 7px; }
 .entry:has(.thumb) .size { display: block; margin-top: 2px; }
 #log [data-state="ready"] .badge { background: var(--soft); color: var(--accent); }
-#mergeOption, #fallbackOption { cursor: pointer; font-size: 12px; color: var(--label); }
+#mergeOption, #skipOption, #fallbackOption { cursor: pointer; font-size: 12px; color: var(--label); }
 #mergeOption { font-weight: 650; }
 #log, #list { overscroll-behavior: contain; }
 .quick { grid-template-columns: .67fr 1.1fr 1.15fr; gap: 7px; }
@@ -331,7 +336,7 @@ summary { cursor: pointer; }
 .colorPicker:focus-within { outline: 2px solid var(--accent); }
 #backgroundHex { font: 12px ui-monospace, Consolas, monospace; width: 76px; padding-inline: 6px; }
 .help { margin-top: 4px; font-size: 11.5px; line-height: 1.4; }
-#mergeHelp { padding-left: 23px; }
+#mergeHelp, #skipHelp { padding-left: 23px; }
 #advanced { padding-top: 10px; border-top: 1px solid var(--line); }
 #advanced summary { font-weight: 650; color: var(--accent); }
 #advanced .field, #selectorWarning { margin-top: 9px; }

@@ -51,7 +51,7 @@ The gallery and queue examples show the original three-tab panel. [See the new C
 | Clean selections | Filter out icons, CSS-shrunk avatars, comment images, hidden navigation and extreme banners. Preview the remaining images and drag them into reading order. |
 | Modern galleries | Find images in `srcset`, `<picture>`, lazy `data-src` and `data-original` attributes, and embedded JSON. A temporary background tab can render queued pages that require JavaScript. |
 | Three formats | Keep portrait images and double-page spreads full-bleed in a PDF, or save numbered JPEGs in a CBZ or ZIP. Merge a series into a bookmarked PDF or an archive with one folder per item. |
-| Queue controls | Set a 1, 2 or 4 second delay. Follow each item in **Activity**, **Cancel** a running job or use **Retry Failed** to keep the original numbering. |
+| Queue controls | Set a 1, 2 or 4 second delay. Follow warnings in **Activity**, cancel a running job, or retry one failed item or all of them without renumbering your files. |
 
 ## Installation · Chrome, Edge and Brave
 
@@ -83,6 +83,17 @@ The gallery and queue examples show the original three-tab panel. [See the new C
 3. Choose a format and export. Track downloads, skipped images and retries in **Activity**.
 
 **Reordering works in all three lists.** Click a handle for move buttons, or focus it and press <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Home</kbd> or <kbd>End</kbd>. Checked items keep their selections as they move.
+
+### Recovering a partial export
+
+The recovery controls below are available in the source tree. Load the folder containing this README and `manifest.json` to try them before the next release.
+
+**Skip failed images & save partial PDF** is on by default in **Customize → Export**, **Batch Queue** and **Linked collection**. The label changes to **CBZ** or **ZIP** with the format. The same preference applies to single galleries, separate files and merges. Turn it off to require every requested image to succeed.
+
+- For an image that returns HTTP `403`, `404` or `410`, or a network transfer that fails, the exporter retries once. If the image is still unavailable, it saves the remaining usable images in order. Archive entries stay consecutively numbered.
+- **Activity** shows a warning such as `Saved · 142/143 images (1 skipped: #143 HTTP 403)`. Expand **Skipped images** for each source index, response status or network error, and URL. The count excludes deliberately filtered images and counts a split spread once.
+- If no images succeed, the item fails without creating an empty file. Use **Retry item** beside a failed entry to rerun just that entry or **Retry Failed** to rerun all outstanding failures. A saved partial file counts as a success. To replace it later, select that item again and export it.
+- A merge waits for at least one usable image from each selected item. Retrying a failed entry reuses completed parts and keeps the original bookmark or folder order.
 
 ## Customize
 
@@ -138,7 +149,7 @@ The panel releases canvases after encoding and revokes download URLs. Merged job
 
 **All image processing, PDF creation and archive assembly happen locally in your browser.** The extension has no analytics, telemetry or servers of its own.
 
-The browser contacts source pages and image hosts, including when measuring images or loading thumbnails. Requests can include browser-managed cookies where allowed. Temporary tabs run the site's scripts and may appear in browser history. Settings and site presets stay in local extension storage. The extension does not save your export queue or image content in that storage. Only export material you have permission to save.
+The browser contacts source pages and image hosts, including when measuring images or loading thumbnails. Requests can include browser-managed cookies where allowed. For an image that returns HTTP `403`, the extension can retry from the matching source page using the browser’s normal referrer and cross-origin rules. If background tabs are enabled for a queue, it can open an inactive source tab to render dynamic content or retry blocked images. Temporary tabs run the site's scripts and may appear in browser history. Settings and site presets stay in local extension storage. The extension does not save your export queue or image content in that storage. Only export material you have permission to save.
 
 | Permission | Why it’s needed |
 | --- | --- |
@@ -146,19 +157,19 @@ The browser contacts source pages and image hosts, including when measuring imag
 | `scripting` | Runs the scanner in a page to read image metadata and links. |
 | `downloads` | Saves PDFs, CBZs and ZIPs and checks that each download finishes. |
 | `sidePanel` | Keeps controls and export progress available as you browse. |
-| `declarativeNetRequestWithHostAccess` | Sets the image `Referer` to the source origin. Each temporary rule is scoped to the extension and destination origin and cleared after the request. |
+| `declarativeNetRequestWithHostAccess` | Sets the `Referer` for worker image requests to the source origin. Each temporary rule is scoped to the extension and destination origin and cleared after the request. |
 | `storage` | Saves global settings and presets keyed by hostname in `chrome.storage.local` on this device. |
 | `<all_urls>` | Allows automatic rescans on regular web pages and fetching queued pages and images across different hosts. |
 
 ## Verification & quality
 
-**v1.3.0 passed [58 unit tests](tests/export.test.cjs) and 30 Playwright scenarios in Chromium.** Run `node --test` in the source tree for the unit tests. The browser suite and its dependencies live in a separate workspace.
+**The current source tree has [75 unit tests](tests/export.test.cjs) and 37 Playwright scenarios in Chromium.** Run `node --test` in the source tree for the unit tests. The browser suite and its dependencies live in a separate workspace.
 
-- **5 live sites** covered Wikimedia Commons, Wikipedia, NASA APOD, the Library of Congress and Lorem Picsum.
-- **13 local stress cases** covered image formats, hidden menus, thumbnails, missing pages, rate limits, tab cleanup, cancellation and a 50-page PDF.
-- **12 customization cases** checked preset persistence, all 20 theme and accent combinations, previews, reordering, CSS filters, split order, custom backgrounds, merged retries, Unicode bookmarks and extracted JPEGs.
+- **5 live sites** include Wikimedia Commons, Wikipedia, NASA APOD, the Library of Congress and Lorem Picsum.
+- **20 local stress cases** cover image formats, hidden menus, missing images, rate limits, source-tab recovery, interrupted transfers, cancellation, tab cleanup and a 143-image queue entry.
+- **12 customization cases** check preset persistence, all 20 theme and accent combinations, previews, reordering, CSS filters, split order, custom backgrounds, merged retries, Unicode bookmarks and extracted JPEGs.
 
-The full run produced **42 PDFs, 2 CBZs and 1 ZIP with 205 pages in total**. The final audit reopened every file to check cross-reference offsets, page geometry, bookmark destinations, archive entries and JPEG checksums where applicable.
+The final audit reopens each file to check cross-reference offsets, page geometry, bookmark destinations, archive entries and JPEG checksums where applicable.
 
 ## Troubleshooting
 
@@ -179,7 +190,9 @@ Confirm the new files are in the folder you originally loaded. Open your browser
 <details>
 <summary>Missing images or rate limits on large queues</summary>
 
-For HTTP `404` or `410`, the exporter retries the image once, skips it if still missing and logs its URL. It saves the remaining images if any pass the filters. For HTTP `403`, `429` or `503`, the item fails and no incomplete file is saved. Check that you can access the source page. Wait before using **Retry Failed** and consider setting **Delay between pages** to **4 seconds**.
+Check **Activity → Skipped images** for the affected URLs. Scans of live pages ignore already broken sources and keep lazy images that have a different URL to load. If a file opens normally in the browser, leave its source page open during the retry.
+
+A failed webpage request or an image returning HTTP `429` or `503` still stops that item. Check that you can access the page, wait before retrying and consider setting **Delay between pages** to **4 seconds**.
 
 </details>
 

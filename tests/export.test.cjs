@@ -111,6 +111,7 @@ function setup(responses) {
       calls.push([url, options.cache]);
       activeRules.push(rules.get(9001));
       const status = responses.shift();
+      if (status instanceof Error) throw status;
       const data = url.endsWith("tiny") ? Uint8Array.of(0) : jpeg;
       return new Response(data, { status, headers: { "Content-Type": "image/jpeg" } });
     },
@@ -122,7 +123,7 @@ function setup(responses) {
       removeAttribute() {}
     }
   });
-  for (const filename of ["background.js", "pdf-builder.js", "sidepanel.js"]) {
+  for (const filename of ["background.js", "pdf-builder.js", "zip-builder.js", "sidepanel.js"]) {
     vm.runInContext(readFileSync(join(__dirname, "..", filename), "utf8"), context, { filename });
   }
   const job = { saved: new Set(), failed: new Set(), minimum: 300, quality: 0.92 };
@@ -132,7 +133,7 @@ function setup(responses) {
     Object.assign(job, { batch, pages: [page], size: 1, collection: "Folder" });
     if (batch) {
       images[0].width = 12;
-      images[1].width = 1024;
+      if (images[1]) images[1].width = 1024;
       context.fetchGallery = async () => ({ title: "Album", images });
     }
     await context.runQueue(job, job.pages, new AbortController().signal);
@@ -166,7 +167,7 @@ test("a persistent 404 is retried once and logged while both good images form a 
     [base + "first", "default"], [missing, "default"],
     [missing, "reload"], [base + "last", "default"]
   ]);
-  assert.ok(log.includes("Saved (2 images, 1 skipped: HTTP 404)"));
+  assert.ok(log.includes("Saved · 2/3 images (1 skipped: #2 HTTP 404)"));
   assert.ok(log.includes(missing));
   assert.equal(job.failed.size, 0);
   assert.equal(job.saved.size, 1);
@@ -177,7 +178,7 @@ test("a persistent 404 is retried once and logged while both good images form a 
 test("batch uses decoded width, silently filters a pixel and records a missing 410", async () => {
   const { run, downloads } = setup([200, 200, 410, 410]);
   const log = await run(["large", "tiny", "gone"], true);
-  assert.ok(log.includes("Saved (1 image, 1 skipped: HTTP 410)"));
+  assert.ok(log.includes("Saved · 1/2 images (1 skipped: #3 HTTP 410)"));
   assert.ok(!log.includes("tiny"));
   assert.equal(downloads[0].filename, "WebGalleryPDF/Folder/001 - Album.pdf");
   await checkPdf(downloads[0], 1);
@@ -196,7 +197,7 @@ test("no usable images leaves the page available for retry without creating a PD
   assert.equal(downloads.length, 0);
 });
 
-for (const code of [403, 429, 503]) {
+for (const code of [429, 503]) {
   test("HTTP " + code + " prevents partial output even on a missing image's retry", async () => {
     const { run, context, job, downloads } = setup([200, 404, code, 200, 200]);
     const log = await run(["first", "limited"]);
@@ -208,6 +209,189 @@ for (const code of [403, 429, 503]) {
     await checkPdf(downloads[0], 2);
   });
 }
+
+test("a trailing HTTP 403 saves all 142 successful inputs of a 143-image batch PDF", async () => {
+  const { context, run, job, downloads, calls, rules } = setup([...Array(142).fill(200), 403, 403]);
+  assert.equal(context.cleanSettings({}).skipFailedImages, true);
+  const names = Array.from({ length: 143 }, (_, i) => "page-" + (i + 1) + ".jpg");
+  const log = await run(names, true);
+  const last = base + "page-143.jpg";
+  assert.deepEqual(calls.slice(-2), [[last, "default"], [last, "reload"]]);
+  assert.equal(calls.length, 144);
+  assert.ok(log.includes("Saved · 142/143 images (1 skipped: #143 HTTP 403)"));
+  assert.ok(log.includes("#143 HTTP 403 · " + last));
+  assert.match(log, /Warning/);
+  assert.equal(rules.size, 0);
+  assert.equal(job.failed.size, 0);
+  assert.deepEqual([...job.saved], [1]);
+  assert.equal(downloads.length, 1);
+  await checkPdf(downloads[0], 142);
+});
+
+for (const format of ["cbz", "zip"]) {
+  test(format + " keeps valid JPEGs in order across a missing middle image and a trailing 403", async () => {
+    const { run, job, downloads } = setup([200, 404, 404, 200, 403, 403]);
+    job.format = format;
+    const log = await run(["first", "missing", "next", "last"], true);
+    assert.ok(log.includes("Saved · 2/4 images (2 skipped: #2 HTTP 404, #4 HTTP 403)"));
+    assert.ok(log.includes("#2 HTTP 404 · " + base + "missing"));
+    assert.ok(log.includes("#4 HTTP 403 · " + base + "last"));
+    assert.equal(job.failed.size, 0);
+    assert.equal(downloads.length, 1);
+    assert.ok(downloads[0].filename.endsWith("." + format));
+    const entries = extractStored(Buffer.from(await downloads[0].pdf.arrayBuffer()));
+    assert.deepEqual(entries.map(x => x.name), ["001.jpg", "002.jpg"]);
+    assert.ok(entries.every(x => x.bytes.equals(jpeg)));
+  });
+}
+
+for (const format of ["pdf", "cbz", "zip"]) {
+  test(format + " strict mode fails the item after one retry without a partial file", async () => {
+    for (const status of [403, 404, new TypeError("offline")]) {
+      const { run, job, downloads, calls } = setup([200, status, status]);
+      Object.assign(job, { format, skipFailedImages: false });
+      const log = await run(["good", "blocked"], true);
+      assert.equal(calls.length, 3);
+      assert.match(log, /Failed/);
+      assert.doesNotMatch(log, /skipped/i);
+      assert.ok(job.failed.has(1));
+      assert.equal(downloads.length, 0);
+    }
+  });
+
+  test(format + " with only failed images stays retryable and never downloads an empty file", async () => {
+    const { run, job, downloads, context } = setup([403, 403, 404, 404, 200, 200]);
+    job.format = format;
+    assert.match(await run(["gone", "blocked"], true), /No valid images remain/);
+    assert.deepEqual([...job.failed], [1]);
+    assert.equal(downloads.length, 0);
+    const retry = context.failedPages(job, 1);
+    await context.runQueue(job, retry, new AbortController().signal);
+    assert.deepEqual([...job.saved], [1]);
+    assert.equal(context.failedPages(job, 1).length, 0);
+    assert.equal(downloads.length, 1);
+  });
+}
+
+test("transient network and 403 errors recover without warnings, persistent network errors skip", async () => {
+  const offline = new TypeError("Failed to fetch");
+  const { run, downloads, calls, rules } = setup([offline, 200, 403, 200, offline, offline, 200]);
+  const log = await run(["reconnect", "recover", "offline", "tail"], true);
+  assert.ok(log.includes("Saved · 3/4 images (1 skipped: #3 Network error)"));
+  assert.ok(log.includes("#3 Network error · " + base + "offline"));
+  assert.doesNotMatch(log, /#1 |#2 |HTTP 0/);
+  assert.equal(calls.length, 7);
+  assert.equal(rules.size, 0);
+  await checkPdf(downloads[0], 3);
+});
+
+test("non-image responses and worker failures are never reported as network skips", async () => {
+  for (const kind of ["mime", "rule"]) {
+    const { context, job, run, downloads } = setup([200, 200]);
+    if (kind === "mime") {
+      context.fetch = async () => new Response("<html>", { headers: { "Content-Type": "text/html" } });
+    } else {
+      context.setImageReferer = async () => { throw new Error("Rule failure"); };
+    }
+    const log = await run(["first", "second"], true);
+    assert.doesNotMatch(log, /skipped/i);
+    assert.ok(job.failed.has(1));
+    assert.equal(downloads.length, 0);
+  }
+});
+
+test("a source-tab retry uses the original document even after switching tabs", async () => {
+  const { context, run, downloads, calls } = setup([200, 403]);
+  const injected = [];
+  context.chrome.tabs.query = async () => [
+    { id: 5, status: "complete", active: true, url: base + "elsewhere" },
+    { id: 7, status: "complete", active: false, url: source }
+  ];
+  context.chrome.scripting = { async executeScript(options) {
+    injected.push(options);
+    return [{ result: { ok: true, dataUrl: "data:image/jpeg;base64," + jpeg.toString("base64") } }];
+  } };
+  const log = await run(["first", "tab"], true);
+  assert.equal(calls.length, 2);
+  assert.equal(injected.length, 1);
+  assert.equal(injected[0].world, "ISOLATED");
+  assert.equal(injected[0].target.tabId, 7);
+  assert.deepEqual([...injected[0].args], [source, base + "tab"]);
+  assert.doesNotMatch(log, /Warning|Failed/);
+  await checkPdf(downloads[0], 2);
+  context.location = { href: base + "navigated" };
+  assert.equal(await context.fetchDocumentImage(source, base + "tab"), null);
+  assert.equal(calls.length, 2, "a navigation race must not issue a request");
+});
+
+test("live scans reject broken sources without dropping genuine lazy, pending or alternate candidates", () => {
+  const node = (attrs, changes = {}) => ({
+    localName: "img", complete: true, naturalWidth: 0, naturalHeight: 0,
+    currentSrc: attrs.src ? new URL(attrs.src, source).href : "",
+    getAttribute: key => attrs[key], getBoundingClientRect: () => ({ width: 540 }),
+    closest: () => null, ...changes
+  });
+  const nodes = [
+    node({ src: "/bad.jpg" }),
+    node({ src: "/pending.jpg" }, { complete: false }),
+    node({ "data-src": "/lazy.jpg" }),
+    node({ src: "/placeholder.jpg", "data-original": "/original.jpg" }),
+    node({ src: "/low.jpg", srcset: "/high.jpg 1500w" }),
+    node({ src: "/valid.jpg" }, { naturalWidth: 500, naturalHeight: 700 })
+  ];
+  assert.deepEqual(Array.from(inspectGallery({ nodes }).images, x => x.filename),
+    ["pending.jpg", "lazy.jpg", "original.jpg", "high.jpg", "valid.jpg"]);
+  assert.ok(inspectGallery({ nodes, html: true }).images.some(x => x.filename === "bad.jpg"));
+  const state = { __DATA__: { images: ["/bad.jpg", "/valid.jpg"] } };
+  assert.deepEqual(Array.from(inspectGallery({ nodes, state }).images, x => x.filename), ["valid.jpg"]);
+});
+
+test("a denied page read preserves the HTTP 403 warning without a third attempt", async () => {
+  const { run, context, downloads, calls } = setup([200, 403, new TypeError("Cross-origin response unavailable")]);
+  context.location = { href: source };
+  context.chrome.tabs.query = async () => [{ id: 3, status: "complete", url: source }];
+  context.chrome.scripting = {
+    executeScript: async ({ func, args }) => [{ result: await func(...args) }]
+  };
+  const credentials = [];
+  const fetch = context.fetch;
+  context.fetch = (url, options) => {
+    credentials.push(options.credentials);
+    return fetch(url, options);
+  };
+  const log = await run(["first", "denied"], true);
+  assert.deepEqual(credentials, ["include", "include", "include"]);
+  assert.equal(calls.length, 3);
+  assert.ok(log.includes("#2 HTTP 403 · " + base + "denied"));
+  await checkPdf(downloads[0], 1);
+});
+
+test("the most recent HTTP status wins on retry, including a 403 after a 404", async () => {
+  const { run, downloads, calls } = setup([200, 404, 403]);
+  const log = await run(["valid", "denied"], true);
+  assert.equal(calls.length, 3);
+  assert.ok(log.includes("Saved · 1/2 images (1 skipped: #2 HTTP 403)"));
+  await checkPdf(downloads[0], 1);
+});
+
+test("customization defaults, site overrides and reset apply to partial files in every format", () => {
+  const { context } = setup([]);
+  const host = new URL(source).hostname;
+  const prefs = { [host]: { skipFailedImages: false } };
+  for (const format of ["pdf", "cbz", "zip"]) {
+    assert.equal(context.resolveSettings({ format }, {}, host).values.skipFailedImages, true);
+    assert.equal(context.resolveSettings({ format }, prefs, host).values.skipFailedImages, false);
+    assert.equal(context.resetPreferences(prefs, host).globalSettings.skipFailedImages, true);
+  }
+});
+
+test("individual retry selects only the requested outstanding index", () => {
+  const { context } = setup([]);
+  const job = { pages: [1, 2, 3, 4].map(index => ({ index })), failed: new Set([2, 4]) };
+  assert.deepEqual(Array.from(context.failedPages(job, 4), x => x.index), [4]);
+  assert.equal(context.failedPages(job, 3).length, 0);
+  assert.deepEqual(Array.from(context.failedPages(job), x => x.index), [2, 4]);
+});
 
 test("cancel during backoff sends no retry", async () => {
   const { context, calls } = setup([404]);
@@ -321,7 +505,7 @@ test("batch skips a repeated 404, omits a decoded pixel silently and saves the v
   const log = await run(["tiny", "broken", "good"], true);
   const url = base + "broken";
   assert.deepEqual(calls.filter(call => call[0] === url), [[url, "default"], [url, "reload"]]);
-  assert.ok(log.includes("Saved (1 image, 1 skipped: HTTP 404)"));
+  assert.ok(log.includes("Saved · 1/2 images (1 skipped: #2 HTTP 404)"));
   assert.ok(log.includes(url));
   assert.doesNotMatch(log, /tiny/);
   assert.equal(job.failed.size, 0);
@@ -442,7 +626,7 @@ test("a trailing 404 retries once with a scoped Referer, then saves the earlier 
   assert.equal(rules.size, 0);
   assert.deepEqual([...updates.at(-1).removeRuleIds], [9001]);
   assert.ok(log.includes(base + "missing"));
-  assert.ok(log.includes("Saved (1 image, 1 skipped: HTTP 404)"));
+  assert.ok(log.includes("Saved · 1/2 images (1 skipped: #2 HTTP 404)"));
   await checkPdf(downloads[0], 1);
 });
 
@@ -501,15 +685,31 @@ function temporaryTab() {
     onMessage: { addListener(fn) { input = fn; } },
     onDisconnect: { addListener(fn) { disconnect = fn; } }
   };
-  context.setTimeout = fn => { timeout = fn; };
+  let deadlines = 0;
+  context.setTimeout = fn => { timeout = fn; deadlines++; };
   context.chrome.tabs.create = async options => {
     created.push(options);
     return { id: 34 };
   };
   context.chrome.tabs.remove = async id => { removed.push(id); };
   connect(port);
-  return { input, disconnect, expire: () => timeout(), created, removed, messages };
+  return { input, disconnect, expire: () => timeout(), deadlines: () => deadlines, created, removed, messages };
 }
+
+test("using the same temporary tab refreshes its idle deadline without opening another tab", async () => {
+  const tab = temporaryTab();
+  tab.input({ type: "OPEN", url: source, windowId: 7 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(tab.deadlines(), 1);
+  tab.input({ type: "USE_TAB" });
+  tab.input({ type: "USE_TAB" });
+  assert.equal(tab.deadlines(), 3);
+  assert.equal(tab.created.length, 1);
+  assert.deepEqual(tab.removed, []);
+  tab.expire();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(tab.removed, [34]);
+});
 
 for (const reason of ["close", "disconnect", "timeout"]) {
   test("temporary tab removed on " + reason + " even if cancellation races tab creation", async () => {
@@ -1043,7 +1243,6 @@ test("CRC-32 standard vector and ZIP extraction with UTF-8 nested paths and Blob
 
 test("CBZ naming is ordered for single galleries and merged collections", async () => {
   const { context } = setup([]);
-  vm.runInContext(readFileSync(join(__dirname, "..", "zip-builder.js"), "utf8"), context);
   const items = [{ title: "Start", index: 1, pages: [photo(300, 8), photo(300, 8)] },
     { title: "..\\Next?", index: 2, pages: [photo(300, 8)] }];
   const single = context.makeOutput({ format: "cbz" }, items.slice(0, 1));

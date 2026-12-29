@@ -161,6 +161,12 @@
             <label class="row"><input type="checkbox" id="customMerge" data-setting="merge">Merge selected items into one file</label>
             <p class="help" id="mergeHelp">Add a bookmark for each item in a collection or queue.</p>
           </div>
+          <div>
+            <label class="row"><input type="checkbox" id="customSkipFailedImages" data-setting="skipFailedImages" checked>
+              <span data-skip-label>Skip failed images &amp; save partial PDF</span>
+            </label>
+            <p id="skipHelp" class="help">Retry once, then save the remaining images. Activity lists skipped URLs. Rate limits still stop the affected item.</p>
+          </div>
           <div class="colorRow">
             <span class="fieldName">Background</span>
             <button id="white" data-setting="backgroundColor" data-value="#FFFFFF" title="White" aria-label="White"></button>
@@ -240,7 +246,7 @@
           <p id="filenameExample"></p>
           <label class="row"><input type="checkbox" id="customSaveAs" data-setting="saveAs">Ask where to save single galleries</label>
           <label class="field">Delay between pages<select id="customDelay" data-setting="delay"><option value="1">1 second</option><option value="2">2 seconds</option><option value="4">4 seconds</option></select></label>
-          <label class="row"><input type="checkbox" id="customFallback" data-setting="fallback">Use background tab fallback for JS-rendered pages</label>
+          <label class="row"><input type="checkbox" id="customFallback" data-setting="fallback">Use a background tab for JS-rendered pages and blocked images</label>
         </div>
       </details>
     </section>
@@ -301,9 +307,13 @@
           </select>
         </label>
       </div>
+      <label id="skipOption" class="row" hidden>
+        <input type="checkbox" id="skipFailedImages" data-setting="skipFailedImages" checked>
+        <span data-skip-label>Skip failed images &amp; save partial PDF</span>
+      </label>
       <label id="fallbackOption" class="row" hidden>
         <input type="checkbox" id="fallback" data-setting="fallback" checked>
-        <span>Use background tab fallback for JS-rendered pages</span>
+        <span>Use a background tab for JS-rendered pages and blocked images</span>
       </label>
       <div id="galleryOptions">
         <label class="row" title="Hide images shown under 120px wide, avatars, comments, and navigation images">
@@ -326,7 +336,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>
       <span id="stopText">Cancel</span>
     </button>
-    <button id="retry" class="primary" hidden>Retry Failed</button>
+    <button id="retry" class="primary" title="Retry all failed items" hidden>Retry Failed</button>
     <button id="back" hidden>Back to Gallery</button>
     <p id="tip">Keep this panel open while exporting.</p>
   </footer>

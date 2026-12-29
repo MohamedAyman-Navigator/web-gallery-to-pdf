@@ -74,13 +74,25 @@ async function fetchAsset(message, signal) {
   }
 }
 
+// Mark transport failures at the fetch boundary only. An invalid URL, failed
+// rule update or other extension error must never be treated as a missing page.
+function transportFailure(error, signal) {
+  signal.throwIfAborted();
+  return { ok: false, networkError: true, error: error.message || "Network error." };
+}
+
 async function readResponse({ type, refresh }, target, signal) {
   const html = type === "FETCH_HTML";
-  const response = await fetch(target.href, {
-    credentials: "include",
-    cache: html ? "no-cache" : refresh ? "reload" : "default",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(25000)])
-  });
+  let response;
+  try {
+    response = await fetch(target.href, {
+      credentials: "include",
+      cache: html ? "no-cache" : refresh ? "reload" : "default",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(refresh ? 8000 : 25000)])
+    });
+  } catch (error) {
+    return transportFailure(error, signal);
+  }
   if (!response.ok) {
     return {
       ok: false, status: response.status,
@@ -99,7 +111,12 @@ async function readResponse({ type, refresh }, target, signal) {
   if (mime && !/^image\/[a-z0-9.+-]+$/.test(mime) && mime !== "application/octet-stream") {
     throw new Error("The server returned something other than an image.");
   }
-  const data = await response.arrayBuffer();
+  let data;
+  try {
+    data = await response.arrayBuffer();
+  } catch (error) {
+    return transportFailure(error, signal);
+  }
   if (!data.byteLength) throw new Error("The image was empty.");
   return { ok: true, dataUrl: toDataUrl(data, mime || "application/octet-stream") };
 }
@@ -141,7 +158,7 @@ chrome.runtime.onConnect.addListener(port => {
     return;
   }
   if (port.name !== "render-page") return;
-  let started = false, disconnected = false, finish;
+  let started = false, disconnected = false, finish, resetTimeout;
   const finished = new Promise(resolve => { finish = resolve; });
   port.onDisconnect.addListener(() => {
     disconnected = true;
@@ -149,6 +166,7 @@ chrome.runtime.onConnect.addListener(port => {
   });
   port.onMessage.addListener(message => {
     if (message.type === "CLOSE") return finish();
+    if (message.type === "USE_TAB") return resetTimeout?.();
     if (message.type !== "OPEN" || started) return;
     started = true;
     openTab(message).then(() => {
@@ -161,13 +179,20 @@ chrome.runtime.onConnect.addListener(port => {
   async function openTab({ url, windowId }) {
     const target = webUrl(url);
     const tab = await chrome.tabs.create({ url: target.href, active: false, windowId });
-    // Bound tab lifetime even if the page's main thread stops responding.
-    const timeout = setTimeout(() => finish("Background tab timed out."), 22000);
+    // Several sequential image retries can use one tab. Bound idle time
+    // even if the document stops responding, without interrupting active work.
+    let timeout;
+    resetTimeout = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => finish("Background tab timed out."), 22000);
+    };
+    resetTimeout();
     try {
       if (!disconnected) port.postMessage({ tabId: tab.id });
       const reason = await finished;
       if (reason) throw new Error(reason);
     } finally {
+      resetTimeout = null;
       clearTimeout(timeout);
       try {
         await chrome.tabs.remove(tab.id);

@@ -399,7 +399,7 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
   const landmarks = 'header, footer, [role="banner"], [role="contentinfo"]';
   const uiContainers = '[class*="avatar" i], [class*="comment" i], [id*="comment" i]' +
     (queued ? "" : ", header, footer, nav");
-  const hidden = new Set();
+  const hidden = new Set(), broken = new Set();
   let contentImages = 0;
   for (const node of doc.querySelectorAll("picture, img")) {
     const picture = node.localName === "picture";
@@ -436,6 +436,15 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
     const best = candidates.reduce((a, b) => !a || score(b) > score(a) ? b : a, null);
     const url = best?.url || original || lazy || current || src;
     if (!url) continue;
+
+    // An img with only data-src can be "complete" before its first request.
+    // Reject only the source the live browser actually tried, never a different
+    // lazy or responsive candidate, or the inert DOM of a queued HTML response.
+    if (live && img.complete && img.naturalWidth === 0 && (current || src)) {
+      const failed = current || src;
+      broken.add(failed);
+      if (url === failed) continue;
+    }
 
     const ui = isUiUrl(url) || !!img.closest(uiContainers);
     const placeholder = !url.startsWith("data:") && /(?:^|[/_.-])(?:logo|loading|spinner|placeholder|spacer|pixel)(?:[_.-]|$)/i.test(url);
@@ -479,7 +488,8 @@ function scanPage(pageUrl, linkFilter = null, html = null, ignoreUi = true, rend
   }
   const dom = [...found.values()];
   // Embedded lists have no DOM ancestry and cannot honor a CSS scope.
-  const embedded = include || exclude ? [] : embeddedGallery();
+  const embedded = include || exclude ? [] : embeddedGallery().filter(item =>
+    !broken.has(item.url) || found.has(item.url));
   const shell = !embedded.length && !!doc.scripts?.length && !contentImages;
   return {
     title, collectionTitle, collection, source: embedded.length ? "embedded" : "dom",
@@ -629,13 +639,78 @@ function wait(ms, signal) {
   });
 }
 
-function missingImage(status) {
-  return status === 404 || status === 410;
+function recoverableImageError(error) {
+  return error?.networkError === true || [403, 404, 410].includes(error?.status);
+}
+
+// Inject only into the exact source document. Its own browser-managed
+// cookies, referrer policy and cross-origin rules apply to this retry.
+async function fetchDocumentImage(expectedPage, url) {
+  if (location.href !== expectedPage) return null;
+  const target = new URL(url);
+  if (!/^https?:$/.test(target.protocol) || target.username || target.password) return null;
+  try {
+    const response = await fetch(target.href, {
+      credentials: "include", signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) return { ok: false, status: response.status, error: "HTTP " + response.status };
+    const blob = await response.blob();
+    if (!blob.size || (blob.type && !/^image\//i.test(blob.type) && blob.type !== "application/octet-stream")) {
+      return { unreadable: true };
+    }
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+    return { ok: true, dataUrl };
+  } catch {
+    // A browser may refuse access to a cross-origin body. This was a real
+    // second request. Keep the original HTTP status without sending a third.
+    return { unreadable: true };
+  }
+}
+
+async function retryInSourceTab(sourcePageUrl, url, signal, context) {
+  const read = async tabId => {
+    signal.throwIfAborted();
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId }, world: "ISOLATED", func: fetchDocumentImage,
+      args: [sourcePageUrl, url]
+    });
+    return frame?.result;
+  };
+  try {
+    if (!context?.temporary) {
+      // Never run against whichever page happens to be active after a tab switch.
+      const tabs = await chrome.tabs.query({ windowId });
+      signal.throwIfAborted();
+      const match = tabs.find(tab => !tab.discarded && tab.url === sourcePageUrl && tab.status === "complete");
+      if (match) return await read(match.id);
+      if (!context?.allowTemporary) return null;
+      context.temporary = temporaryTab(sourcePageUrl, signal);
+    }
+    return await context.temporary.run(async id => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        signal.throwIfAborted();
+        const tab = await chrome.tabs.get(id);
+        if (tab.status === "complete") return tab.url === sourcePageUrl ? read(id) : null;
+        await wait(100, signal);
+      }
+      return null;
+    });
+  } catch {
+    // Injection can fail when the source closes or navigates.
+    signal.throwIfAborted();
+    return null;
+  }
 }
 
 let requestNumber = 0;
 
-async function request(type, url, signal, sourcePageUrl) {
+async function request(type, url, signal, sourcePageUrl, context) {
   async function send(refresh) {
     signal.throwIfAborted();
     const requestId = ++requestNumber;
@@ -653,25 +728,28 @@ async function request(type, url, signal, sourcePageUrl) {
   }
   let result = await send(false);
   signal.throwIfAborted();
-  // Retry the image once, bypassing any cached "not found" response. Never
-  // treat a missing webpage or a rate limit on the retry as a missing image.
-  if (type === "FETCH_IMAGE" && missingImage(result?.status)) {
+  // A source document can read an image the worker could not. For a
+  // missing file or transport error, retry directly without a cached miss.
+  if (type === "FETCH_IMAGE" && recoverableImageError(result)) {
     await wait(400, signal);
-    result = await send(true);
+    const fromPage = result.status === 403 ? await retryInSourceTab(sourcePageUrl, url, signal, context) : null;
+    signal.throwIfAborted();
+    if (!fromPage?.unreadable) result = fromPage || await send(true);
     signal.throwIfAborted();
   }
   if (!result?.ok) {
     const error = new Error(result?.error || "The browser did not return a response.");
     error.status = result?.status;
+    error.networkError = result?.networkError === true;
     throw error;
   }
   return result;
 }
 
-async function loadImage(item, signal, sourcePageUrl) {
+async function loadImage(item, signal, sourcePageUrl, context) {
   const image = new Image();
   image.src = item.url.startsWith("data:") ? item.url :
-    (await request("FETCH_IMAGE", item.url, signal, sourcePageUrl)).dataUrl;
+    (await request("FETCH_IMAGE", item.url, signal, sourcePageUrl, context)).dataUrl;
   await image.decode();
   signal.throwIfAborted();
   item.width = image.naturalWidth;
@@ -704,8 +782,8 @@ function imageSlices(width, height, options = {}) {
   return options.readingDirection === "R2L" ? [right, left] : [left, right];
 }
 
-async function makeJpegs(item, job, signal, sourcePageUrl) {
-  const image = await loadImage(item, signal, sourcePageUrl);
+async function makeJpegs(item, job, signal, sourcePageUrl, retryContext) {
+  const image = await loadImage(item, signal, sourcePageUrl, retryContext);
   const pages = [];
   try {
     if (!passesDimensions(item, job)) return pages;
@@ -806,7 +884,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   format: "pdf", merge: false, quality: 0.92, minWidth: 300, minHeight: 0,
   pageSize: "native", marginPt: 0, backgroundColor: "#FFFFFF", pageLayout: "OneColumn",
   readingDirection: "L2R", maxImageWidth: 0, splitSpreads: false,
-  ignoreUi: true, filterBanners: true, fallback: true, saveAs: true, delay: 2,
+  ignoreUi: true, filterBanners: true, fallback: true, saveAs: true, skipFailedImages: true, delay: 2,
   includeSelector: "", excludeSelector: "",
   subfolder: "WebGalleryPDF", useSubfolder: false, padding: 3,
   galleryTemplate: "{title}", filenameTemplate: "{index} - {title}", mergedTemplate: "{collection}"
@@ -993,8 +1071,8 @@ function captureJob() {
   };
 }
 
-function failedPages(job) {
-  return job.pages.filter(page => job.failed.has(page.index));
+function failedPages(job, index = null) {
+  return job.pages.filter(page => job.failed.has(page.index) && (index === null || page.index === index));
 }
 
 async function fetchGallery(url, signal, scope) {
@@ -1037,9 +1115,8 @@ async function scanRenderedTab(tabId, signal, scope) {
   throw new Error("Background tab timed out while loading.");
 }
 
-async function renderGallery(url, signal, scope) {
+function temporaryTab(url, signal) {
   signal.throwIfAborted();
-  setPhase("Loading a temporary background tab…");
   const port = chrome.runtime.connect({ name: "render-page" });
   let ready, closed, error, done = false, closing = false;
   const opened = new Promise(resolve => { ready = resolve; });
@@ -1063,29 +1140,41 @@ async function renderGallery(url, signal, scope) {
     closing = true;
     port.postMessage({ type: "CLOSE" });
   }
-  try {
-    port.postMessage({ type: "OPEN", url, windowId });
-    signal.addEventListener("abort", close, { once: true });
-    const id = await opened;
-    signal.throwIfAborted();
-    if (id === null) throw new Error(error || "The background tab did not open.");
-    return await Promise.race([
-      scanRenderedTab(id, signal, scope),
-      removed.then(() => {
-        signal.throwIfAborted();
-        throw new Error(error || "The background tab closed before the scan finished.");
-      })
-    ]);
-  } finally {
-    // Wait for the worker to confirm removal before starting image fetches.
-    signal.removeEventListener("abort", close);
-    try {
-      close();
-      await removed;
-    } finally {
-      port.disconnect();
+  port.postMessage({ type: "OPEN", url, windowId });
+  signal.addEventListener("abort", close, { once: true });
+  return {
+    async run(task) {
+      const id = await opened;
+      signal.throwIfAborted();
+      if (done || id === null) throw new Error(error || "The background tab is unavailable.");
+      port.postMessage({ type: "USE_TAB" });
+      return Promise.race([
+        task(id),
+        removed.then(() => {
+          signal.throwIfAborted();
+          throw new Error(error || "The background tab closed.");
+        })
+      ]);
+    },
+    async dispose() {
+      signal.removeEventListener("abort", close);
+      try {
+        close();
+        await removed;
+      } finally {
+        port.disconnect();
+      }
     }
-    if (error && !signal.aborted) throw new Error(error);
+  };
+}
+
+async function renderGallery(url, signal, scope) {
+  setPhase("Loading a temporary background tab…");
+  const tab = temporaryTab(url, signal);
+  try {
+    return await tab.run(id => scanRenderedTab(id, signal, scope));
+  } finally {
+    await tab.dispose();
   }
 }
 
@@ -1095,7 +1184,8 @@ async function exportPage(job, page, row, signal) {
     { title: page.label, images: page.images, sourcePageUrl: page.url };
   const pages = [];
   const attempted = new Set();
-  let canRender = job.batch && job.fallback;
+  const context = { allowTemporary: job.batch && job.fallback };
+  let canRender = context.allowTemporary;
   let largest = 0, tallest = 0;
   try {
     while (true) {
@@ -1109,23 +1199,28 @@ async function exportPage(job, page, row, signal) {
         imageProgress(i, items.length);
         setPhase(`Processing image ${i + 1} of ${items.length}…`);
         try {
-          const slices = await makeJpegs(image, job, signal, sourceUrl);
+          const slices = await makeJpegs(image, job, signal, sourceUrl, context);
           signal.throwIfAborted();
           largest = Math.max(largest, image.width);
           tallest = Math.max(tallest, image.height);
+          if (slices.length) row.accepted++;
           pages.push(...slices);
         } catch (error) {
           signal.throwIfAborted();
-          if (!missingImage(error.status)) {
-            throw new Error(`Image ${i + 1} (${image.filename}) — ${error.message}`);
+          if (job.skipFailedImages === false || !recoverableImageError(error)) {
+            throw new Error(`Image ${attempted.size} (${image.filename}) — ${error.message}`);
           }
-          logSkipped(row, image.url, error.status);
+          logSkipped(row, attempted.size, image.url, error.status);
         }
         imageProgress(i + 1, items.length);
       }
-      if (pages.length || !canRender) break;
+      // Static misses are final after the retry. A script can replace a dead
+      // placeholder with a real gallery, so still inspect a rendered document.
+      if (pages.length || !canRender || (row.skipped.length && !gallery.hasScripts)) break;
       canRender = false;
-      gallery = await renderGallery(page.url, signal, scope);
+      gallery = context.temporary ?
+        await context.temporary.run(id => scanRenderedTab(id, signal, scope)) :
+        await renderGallery(page.url, signal, scope);
       signal.throwIfAborted();
     }
 
@@ -1150,6 +1245,7 @@ async function exportPage(job, page, row, signal) {
     return await saveOutput(job, [item], page, signal) ? count : 0;
   } finally {
     pages.length = 0;
+    await context.temporary?.dispose();
   }
 }
 
@@ -1165,8 +1261,7 @@ async function saveMerged(job, signal) {
     if (!await saveOutput(job, items, job.pages[0], signal)) throw new Error("Save canceled.");
     for (const item of items) {
       job.saved.add(item.index);
-      item.row.row.dataset.state = "saved";
-      item.row.badge.textContent = "Saved";
+      finishRow(item.row, "saved", item.row.result.textContent);
     }
     job.parts.clear();
     updateJobStats(job);
@@ -1220,9 +1315,7 @@ async function processQueue(job, queue, signal) {
         if (!job.merge) job.saved.add(page.index);
         job.failed.delete(page.index);
         const images = `${count} ${count === 1 ? "image" : "images"}`;
-        const prefix = job.merge ? "Ready" : "Saved";
-        finishRow(row, job.merge ? "ready" : "saved", row.skipped.length ?
-          `${prefix} (${images}, ${skipSummary(row)})` : images);
+        finishRow(row, job.merge ? "ready" : "saved", images);
       }
     } catch (error) {
       if (signal.aborted) {
@@ -1243,7 +1336,7 @@ async function processQueue(job, queue, signal) {
   return job.batch ? "Queue complete." : fileExtension(job).toUpperCase() + " saved.";
 }
 
-async function startExport(retry = false) {
+async function startExport(retry = false, index = null) {
   if (state.controller || state.linking) return;
   if (retry) {
     if (!state.job?.failed.size) return;
@@ -1253,7 +1346,8 @@ async function startExport(retry = false) {
     $("log").replaceChildren();
   }
   const job = state.job;
-  const queue = retry ? failedPages(job) : job.pages;
+  const queue = retry ? failedPages(job, index) : job.pages;
+  if (!queue.length) return;
   const signal = startOperation();
   $("jobTitle").textContent = $("jobTitle").title = job.title;
   $("jobType").textContent = retry ? "Retry" : job.linked ? "Linked collection" : job.batch ? "Batch queue" : "Gallery";
@@ -1642,6 +1736,7 @@ function render() {
   $("cancel").hidden = !busy;
   $("back").hidden = !activity || busy;
   $("retry").hidden = !activity || busy || !job?.failed.size;
+  if (activity) renderItemRetries(job, busy);
   $("settings").hidden = activity || customize || busy || (!batch && !source);
   $("tip").hidden = customize;
   if (activity || customize) stopPreviews();
@@ -1661,7 +1756,7 @@ function render() {
   $("queueTools").hidden = !batch;
   $("outputOptions").hidden = !multi;
   $("galleryOptions").hidden = multi;
-  $("fallbackOption").hidden = !multi;
+  $("skipOption").hidden = $("fallbackOption").hidden = !multi;
   $("batchOrder").hidden = !batch || !state.batch.items.length;
   if (batch) renderGroups();
   if (multi) {
@@ -1705,6 +1800,24 @@ function render() {
   renderList();
 }
 
+function renderItemRetries(job, busy) {
+  const log = $("log");
+  for (const button of log.querySelectorAll(".retryItem")) button.remove();
+  if (busy || !job?.batch || !job.failed.size) return;
+  // Only the last attempt for each outstanding item gets a button. Keep
+  // older attempts in the log and preserve the original download indices.
+  const latest = new Map();
+  for (const row of log.children) {
+    const index = Number(row.dataset.index);
+    if (job.failed.has(index)) latest.set(index, row);
+  }
+  for (const [index, row] of latest) {
+    const button = element("button", "retryItem", "Retry item " + index);
+    button.addEventListener("click", () => startExport(true, index));
+    row.querySelector(".details").append(button);
+  }
+}
+
 function updateJobStats(job) {
   const progress = job.parts?.size ? job.parts.size + " ready" : job.saved.size + " saved";
   $("stats").textContent = `${progress} · ${job.failed.size} failed`;
@@ -1739,35 +1852,48 @@ function beginRow(job, page, i, count) {
   row.append(details, badge);
   log.append(row);
   if (follow) log.scrollTop = log.scrollHeight;
-  return { row, details, name, badge, skipped: [] };
+  row.dataset.index = String(page.index);
+  return { row, details, name, badge, accepted: 0, skipped: [] };
 }
 
-function logSkipped(entry, url, status) {
+function logSkipped(entry, index, url, status) {
   const log = $("log");
   const follow = nearEnd(log);
-  entry.skipped.push(status);
+  const reason = status ? "HTTP " + status : "Network error";
+  const label = `#${index} ${reason}`;
+  entry.skipped.push(label);
+  entry.row.dataset.warning = "true";
   if (!entry.urls) {
     entry.urls = element("details", "skipped");
-    entry.urls.append(element("summary", "", "Skipped URLs"));
+    entry.urls.append(element("summary", "", "Skipped images"));
     entry.urls.open = true;
     entry.details.append(entry.urls);
   }
-  entry.urls.append(element("p", "", `HTTP ${status} · ${url}`));
+  entry.urls.append(element("p", "", `${label} · ${url}`));
   if (follow) log.scrollTop = log.scrollHeight;
 }
 
 function skipSummary(entry) {
-  const reasons = [...new Set(entry.skipped)].map(code => `HTTP ${code}`);
-  return `${entry.skipped.length} skipped: ${reasons.join(", ")}`;
+  const { skipped } = entry;
+  const more = skipped.length > 3 ? `, +${skipped.length - 3} more` : "";
+  return `${skipped.length} skipped: ${skipped.slice(0, 3).join(", ")}${more}`;
 }
 
 function finishRow(entry, state, text) {
   const log = $("log");
   const follow = nearEnd(log);
   entry.row.dataset.state = state;
-  entry.badge.textContent = { saved: "Saved", ready: "Ready", stopped: "Stopped", failed: "Failed" }[state];
-  if (state === "saved" && entry.skipped.length) entry.badge.textContent = "✓";
-  entry.name.after(element("p", "", text));
+  const label = { saved: "Saved", ready: "Ready", stopped: "Stopped", failed: "Failed" }[state];
+  const partial = (state === "saved" || state === "ready") && entry.skipped.length;
+  entry.badge.textContent = partial ? "Warning" : label;
+  if (!entry.result) {
+    entry.result = element("p", "result");
+    entry.name.after(entry.result);
+  }
+  // A split spread is still one source image. Dimension filters are deliberate
+  // omissions, so neither they nor the number of output slices affect the ratio.
+  entry.result.textContent = partial ?
+    `${label} · ${entry.accepted}/${entry.accepted + entry.skipped.length} images (${skipSummary(entry)})` : text;
   if (follow) log.scrollTop = log.scrollHeight;
 }
 
@@ -2102,6 +2228,9 @@ function syncControls(skip = null) {
   $("savePreset").disabled = !activeHost || preset;
   $("clearPreset").disabled = !preset;
   $("resetDefaults").title = "Reset global settings and clear this site's preset. Other sites keep their presets.";
+  for (const label of document.querySelectorAll("[data-skip-label]")) {
+    label.textContent = "Skip failed images & save partial " + settings.format.toUpperCase();
+  }
   $("pdfLayout").hidden = settings.format !== "pdf";
   $("mergeHelp").textContent = settings.format === "pdf" ?
     "Collections and queues get one bookmark per item." : "Collections and queues get one folder per item in the archive.";
